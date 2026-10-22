@@ -6,6 +6,10 @@
 
 - Speed up parsing of comments: the comment text is scanned in one pass up to the line break or the first invalid control character, instead of one character at a time. ([#723](https://github.com/python-poetry/tomlkit/pull/723))
 
+### Fixed
+
+- Reject a number written with non-ASCII digits (e.g. `1.٠`) or followed by a whitespace control character (e.g. `1` and a vertical tab), which `int()` and `float()` accepted but TOML does not allow. ([#676](https://github.com/python-poetry/tomlkit/pull/676))
+
 ## [0.15.3] - 2026-11-24
 
 ### Changed
