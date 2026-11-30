@@ -777,6 +777,10 @@ class Parser:
         if "_" in clean:
             return None
 
+        # int() and float() accept any Unicode decimal digit, TOML only ASCII digits.
+        if not clean.isascii():
+            return None
+
         # Special float values must be lowercase in the original token.
         if clean in ("inf", "nan") and raw != clean:
             return None
