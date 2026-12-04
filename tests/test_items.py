@@ -1229,6 +1229,45 @@ def test_string_add_escapes_appended_content() -> None:
     assert k.as_string() == '"foo bar"'
 
 
+@pytest.mark.parametrize(
+    "left, right, expected",
+    [
+        # A literal string that cannot hold the result becomes a basic string.
+        ("'it'", "'s", '"it\'s"'),
+        ("'a'", "b\nc", '"ab\\nc"'),
+        ("'''a'''", "'''", '"""a\'\'\'"""'),
+        ("'''a''''", "''", '"""a\'\'\'"""'),
+        # A String of another type is appended by value, not by raw text.
+        ('"a"', api.value("'b\"c'"), '"ab\\"c"'),
+        ("'a'", api.value('"b\\tc"'), "'ab\tc'"),
+        ('"a"', api.value('"""b\nc"""'), '"ab\\nc"'),
+        # The newline trimmed after the opening delimiter of a multiline
+        # string is not part of the value.
+        ('"""x"""', api.value('"""\nb"""'), '"""xb"""'),
+        ('""""""', "\nb", '"""\n\nb"""'),
+        ("''''''", "\nb", "'''\n\nb'''"),
+        # Quotes must not add up to the closing delimiter.
+        ('"""a"""""', '"', '"""a""\\""""'),
+        # Whitespace after a line ending backslash must not be trimmed.
+        ('"""x\\\n"""', " y", '"""x\\\n\\u0020y"""'),
+    ],
+)
+def test_string_add_keeps_valid_toml(left: str, right: str, expected: str) -> None:
+    left_item: Any = api.value(left)
+    s = left_item + right
+
+    assert s == str(left_item) + str(right)
+    assert s.as_string() == expected
+    assert parse(f"k = {s.as_string()}")["k"] == s
+
+
+def test_string_add_literal_fallback_keeps_comment() -> None:
+    doc = parse("k = 'it' # comment\n")
+    doc["k"] += "'s"
+
+    assert doc.as_string() == 'k = "it\'s" # comment\n'
+
+
 def test_tables_behave_like_dicts() -> None:
     t = item({"foo": "bar"})
 

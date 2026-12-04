@@ -404,6 +404,11 @@ def _format_datetime(value: datetime) -> str:
 # string only a raw line feed or a CRLF pair is a valid line ending; a lone CR is
 # a control character that a basic string must escape.
 _BARE_CR = re.compile(r"\r(?!\n)")
+# The newline that a multiline string's parser trims after the opening delimiter.
+_TRIMMED_NEWLINE = re.compile(r"\A\r?\n")
+# A line ending backslash at the end of a multiline basic string's raw text: the
+# parser trims all whitespace and newlines that follow it.
+_TRAILING_LINE_CONTINUATION = re.compile(r"(?<!\\)(?:\\\\)*\\[ \t]*\r?\n\s*\Z")
 
 _BARE_KEY_CHARS = frozenset(string.ascii_letters + string.digits + "-_")
 
@@ -2476,15 +2481,47 @@ class String(str, Item):
 
     def __add__(self, other: str) -> String:
         result = super().__add__(other)
-        if isinstance(other, String):
-            original = self._original + other._original
-        else:
-            escaped = self._t.escaped_sequences
-            original = self._original + (
-                escape_string(other, escaped) if escaped else other
-            )
+        t = self._t
+        if t.is_literal():
+            checked = result.replace("\r\n", "\n")
+            if any(seq in checked for seq in t.invalid_sequences):
+                # A literal string cannot escape anything: fall back to the
+                # basic string of the same kind.
+                basic = String.from_raw(
+                    result, StringType.select(multiline=t.is_multiline())
+                )
+                basic._trivia = self._trivia.copy()
+                return basic
 
-        return self._new(result, original)
+        if isinstance(other, String) and other._t is t:
+            appended = other._original
+            if t.is_multiline():
+                # The newline after the opening delimiter is no longer trimmed
+                # once the text is appended to another string.
+                appended = _TRIMMED_NEWLINE.sub("", appended)
+        else:
+            # The raw text of a String of another type is spelled for its own
+            # delimiters: append its value instead.
+            appended = str(other)
+            if t.is_basic():
+                appended = escape_string(appended, t.escaped_sequences)
+                if t is StringType.MLB:
+                    appended = _BARE_CR.sub(r"\\r", appended)
+
+        if t.is_multiline() and not self._original and appended[:1] in ("\n", "\r"):
+            # Keep a leading newline from being trimmed by the parser.
+            appended = "\n" + appended
+        if t is StringType.MLB and appended:
+            if self._original.endswith('"') and appended[0] == '"':
+                # Do not let the quotes add up to the closing delimiter.
+                appended = '\\"' + appended[1:]
+            elif appended[0] in " \t\r\n" and _TRAILING_LINE_CONTINUATION.search(
+                self._original
+            ):
+                # Whitespace after a line ending backslash would be trimmed.
+                appended = escape_string(appended[0], [appended[0]]) + appended[1:]
+
+        return self._new(result, self._original + appended)
 
     def _new(self, result: str, original: str) -> String:
         return String(self._t, result, original, self._trivia.copy())
