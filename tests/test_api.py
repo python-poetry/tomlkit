@@ -217,6 +217,33 @@ def test_dumps_with_sorted_keys_recurses_into_a_parsed_document() -> None:
     assert dumps(doc) == original
 
 
+def test_dumps_with_sorted_keys_keeps_inline_values_before_aot_sections() -> None:
+    doc = loads("[t]\nz = 1\n[[t.a]]\nx = 2\n")
+    original = dumps(doc)
+    sorted_output = dumps(doc, sort_keys=True)
+    assert sorted_output == "[t]\nz = 1\n[[t.a]]\nx = 2\n"
+    assert loads(sorted_output).unwrap() == doc.unwrap()
+    assert dumps(doc) == original
+
+    nested_aot = loads("[[items]]\nz = 1\n[[items.a]]\nx = 2\n")
+    assert dumps(nested_aot, sort_keys=True) == "[[items]]\nz = 1\n[[items.a]]\nx = 2\n"
+
+    mixed_sections = loads("[t]\nz = 1\n[t.b]\ny = 3\n[[t.a]]\nx = 2\n")
+    assert dumps(mixed_sections, sort_keys=True) == (
+        "[t]\nz = 1\n[[t.a]]\nx = 2\n[t.b]\ny = 3\n"
+    )
+
+    inline_and_dotted = loads("[t]\nz = { b = 2, a = 1 }\ny.k = 3\n[[t.a]]\nx = 4\n")
+    assert dumps(inline_and_dotted, sort_keys=True) == (
+        "[t]\ny.k = 3\nz = { a = 1, b = 2 }\n[[t.a]]\nx = 4\n"
+    )
+
+    inline_before_subtable = loads("[t]\nz = { x = 1 }\n[t.a]\ny = 2\n")
+    assert dumps(inline_before_subtable, sort_keys=True) == (
+        "[t]\nz = { x = 1 }\n[t.a]\ny = 2\n"
+    )
+
+
 def test_dumps_with_sorted_keys_sorts_inline_tables_inside_arrays() -> None:
     # sort_keys must reach inline tables nested inside an ordinary array, not
     # just tables, inline tables and arrays of tables, while keeping the
