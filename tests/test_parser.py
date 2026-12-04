@@ -351,3 +351,19 @@ def test_parser_preserves_valid_numeric_literals(raw: str, expected: float) -> N
     else:
         assert value == expected
     assert dumps(document) == content
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "1\u0660",
+        "0x1\u0660",
+        "1.\u0660",
+        "1e\u0661",
+        "1\uff10",
+        "1_\u0660",
+    ],
+)
+def test_parser_rejects_non_ascii_digits_in_numbers(value: str) -> None:
+    with pytest.raises(ParseError):
+        parse(f"x = {value}\n")
