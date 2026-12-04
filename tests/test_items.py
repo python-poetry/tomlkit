@@ -14,6 +14,7 @@ from datetime import time
 from datetime import timedelta
 from datetime import timezone
 from datetime import tzinfo
+from enum import Enum
 from typing import Any
 
 import pytest
@@ -1266,6 +1267,23 @@ def test_string_add_literal_fallback_keeps_comment() -> None:
     doc["k"] += "'s"
 
     assert doc.as_string() == 'k = "it\'s" # comment\n'
+
+
+class _Color(str, Enum):
+    RED = "red"
+
+
+@pytest.mark.parametrize("left", ['"a"', "'a'", '"""a"""', "'''a'''"])
+def test_string_add_str_enum_appends_its_value(left: str) -> None:
+    left_item: Any = api.value(left)
+    s = left_item + _Color.RED
+
+    assert s == "ared"
+    assert parse(f"k = {s.as_string()}")["k"] == "ared"
+
+    doc = parse(f"k = {left}\n")
+    doc["k"] += _Color.RED
+    assert parse(doc.as_string())["k"] == "ared"
 
 
 def test_tables_behave_like_dicts() -> None:

@@ -2502,7 +2502,9 @@ class String(str, Item):
         else:
             # The raw text of a String of another type is spelled for its own
             # delimiters: append its value instead.
-            appended = str(other)
+            # str.__str__ gives the characters of a str subclass such as a
+            # str-based Enum member, not its own __str__ (see #726).
+            appended = str.__str__(other)
             if t.is_basic():
                 appended = escape_string(appended, t.escaped_sequences)
                 if t is StringType.MLB:
