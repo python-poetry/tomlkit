@@ -1156,6 +1156,10 @@ class OutOfOrderTableProxy(_CustomDict):  # type: ignore[type-arg]
         self._internal_container = Container(True)
         self._tables: list[Table] = []
         self._tables_map: dict[Key, list[int]] = {}
+        # Set when this proxy is looked up through another proxy. Its tables
+        # then sit both in that proxy's merged container and in the parent's
+        # real tables, so removing one must update both.
+        self._parent: OutOfOrderTableProxy | None = None
 
         for i in indices:
             _, _item = self._container._body[i]
@@ -1236,7 +1240,10 @@ class OutOfOrderTableProxy(_CustomDict):  # type: ignore[type-arg]
         if key not in self._internal_container:
             raise NonExistentKey(key)
 
-        return self._internal_container[key]
+        value = self._internal_container[key]
+        if isinstance(value, OutOfOrderTableProxy):
+            value._parent = self
+        return value
 
     def __setitem__(self, key: Key | str, value: Any) -> None:
         from .items import item as _item_fn
@@ -1297,6 +1304,21 @@ class OutOfOrderTableProxy(_CustomDict):  # type: ignore[type-arg]
             if body_item[1] is table:
                 self._container._remove_at(idx)
                 break
+        if self._parent is not None:
+            # self._container is only the parent proxy's merged container,
+            # which is not rendered: remove the table from the parent's real
+            # table that holds it too.
+            self._parent._remove_child_table(table)
+
+    def _remove_child_table(self, table: Table) -> None:
+        """Remove table from the part of this proxy that holds it"""
+        for part in self._tables:
+            for idx, body_item in enumerate(part.value._body):
+                if body_item[1] is table:
+                    part.value._remove_at(idx)
+                    if not part and len(self._tables) > 1:
+                        self._remove_table(part)
+                    return
 
     def __delitem__(self, key: Key | str) -> None:
         _key: Key = key if isinstance(key, Key) else SingleKey(key)
