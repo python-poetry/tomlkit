@@ -1337,6 +1337,32 @@ def test_trim_comments_when_building_inline_table() -> None:
     assert table.as_string() == '{foo = "bar", baz = "foobaz"}'
 
 
+@pytest.mark.parametrize(
+    ("content", "path"),
+    [
+        ("t = {a = 1, b = 2}\n", ["t", "a"]),
+        ("t = {a = 1, b = 2}\n", ["t", "b"]),
+        ("t = { a = 1 }\n", ["t", "a"]),
+        ("a = {b = {c = 1}}\n", ["a", "b", "c"]),
+        ("a = [{x = 1}, {y = 2}]\n", ["a", 0, "x"]),
+        ("t = {a.b = 1, a.c = 2}\n", ["t", "a", "b"]),
+        ("t = {\n  a = 1,\n  b = 2\n}\n", ["t", "a"]),
+    ],
+)
+def test_trim_comments_set_on_a_value_already_in_an_inline_table(
+    content: str, path: list[Any]
+) -> None:
+    doc = parse(content)
+    target: Any = doc
+    for part in path:
+        target = target[part]
+    target.comment("note")
+
+    # A comment here would run past the separator and the closing brace.
+    assert doc.as_string() == content
+    assert parse(doc.as_string()) == doc
+
+
 def test_comment_method_multiline_comment_is_rejected() -> None:
     doc = api.document()
     doc["x"] = 1
