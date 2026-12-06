@@ -669,7 +669,7 @@ x = [
 def test_append_dict_to_array() -> None:
     doc = parse("x = []")
     doc["x"].append({"name": "John Doe", "email": "john@doe.com"})
-    expected = 'x = [{name = "John Doe",email = "john@doe.com"}]'
+    expected = 'x = [{name = "John Doe", email = "john@doe.com"}]'
     assert doc.as_string() == expected
     # Make sure the produced string is valid
     assert parse(doc.as_string()) == doc
@@ -1417,6 +1417,32 @@ def test_appending_to_compact_inline_table_uses_spaced_separator() -> None:
 
     assert doc.as_string() == "a = {x = 1, y = 2, z = 3}\n"
     assert parse(doc.as_string()) == {"a": {"x": 1, "y": 2, "z": 3}}
+
+
+def test_adding_to_single_entry_inline_table_uses_spaced_separator() -> None:
+    # A table with a single entry has no separator to copy, so a key added
+    # after parsing must still get ", " rather than a bare "," ("b = 1,c = 2").
+    doc = parse("a = {b = 1}\n")
+    doc["a"]["c"] = 2
+    doc["a"]["d"] = {"e": 1}
+
+    assert doc.as_string() == "a = {b = 1, c = 2, d = {e = 1}}\n"
+    assert parse(doc.as_string()) == {"a": {"b": 1, "c": 2, "d": {"e": 1}}}
+
+
+def test_adding_to_empty_parsed_inline_table_uses_spaced_separator() -> None:
+    doc = parse("a = {}\n")
+    doc["a"]["x"] = 1
+    doc["a"]["y"] = 2
+
+    assert doc.as_string() == "a = {x = 1, y = 2}\n"
+
+
+def test_adding_to_padded_single_entry_inline_table_keeps_one_space() -> None:
+    doc = parse("a = { b = 1 }\n")
+    doc["a"]["c"] = 2
+
+    assert doc.as_string() == "a = { b = 1, c = 2}\n"
 
 
 def test_append_key_after_inline_table_trailing_comment() -> None:
