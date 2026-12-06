@@ -2618,6 +2618,12 @@ class AoT(Item, _CustomList):  # type: ignore[type-arg]
         self._body.insert(index, value)
         list.insert(self, index, value)
 
+    def sort(
+        self, *, key: Callable[[Table], Any] | None = None, reverse: bool = False
+    ) -> None:
+        """Sort tables in place, including their serialized order."""
+        self[:] = sorted(self, key=key, reverse=reverse)
+
     def invalidate_display_name(self) -> None:
         """Call ``invalidate_display_name`` on the contained tables"""
         for child in self:
