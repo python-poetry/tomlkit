@@ -781,6 +781,9 @@ class Container(_CustomDict):  # type: ignore[type-arg]
         cur = ""
         _key = decode(_key)
         for table in aot.body:
+            # A table moved from EOF may not have a terminating newline.
+            if cur and not cur.endswith("\n") and "\n" not in table.trivia.indent:
+                cur += "\r\n" if table.trivia.trail.endswith("\r\n") else "\n"
             cur += self._render_aot_table(table, prefix=_key)
 
         return cur
