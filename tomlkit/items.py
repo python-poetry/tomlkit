@@ -2375,7 +2375,11 @@ class InlineTable(AbstractTable):
                 )
             buf += f"{v.trivia.indent}{rendered}"
             last_value_end = len(buf)
-            buf += f"{v.trivia.comment}{v_trivia_trail}"
+            # A comment runs to the end of the line, so writing one for a value
+            # here would swallow the separator or the closing brace. append()
+            # and __setitem__() drop a comment when the value is inserted; one
+            # set on the value afterwards has to be dropped here as well.
+            buf += v_trivia_trail
             emitted_key = True
             pending_separator = False
             if has_explicit_commas:
@@ -2407,9 +2411,12 @@ class InlineTable(AbstractTable):
                 parts.extend(f"{prefix}{sub}" for sub in self._render_dotted(k, v))
             else:
                 trail = v.trivia.trail.replace("\n", "")
+                # Dropped for the same reason as in as_string(), along with the
+                # whitespace that only separates the value from the comment.
+                comment_ws = "" if v.trivia.comment else v.trivia.comment_ws
                 parts.append(
                     f"{prefix}{v.trivia.indent}{k.as_string()}{k.sep}{v.as_string()}"
-                    f"{v.trivia.comment_ws}{v.trivia.comment}{trail}"
+                    f"{comment_ws}{trail}"
                 )
         if not parts:
             # every key under the prefix was removed, keep it as an empty table
