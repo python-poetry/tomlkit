@@ -2387,12 +2387,22 @@ class InlineTable(AbstractTable):
                 and i < last_item_idx
             ):
                 buf += ","
-                if self._new:
+                if self._new or not self._space_follows(i):
                     buf += " "
 
         buf += "}"
 
         return buf
+
+    def _space_follows(self, i: int) -> bool:
+        """Whether the text rendered after body element ``i`` starts with
+        whitespace, so a separator comma placed before it needs no space."""
+        body = self._value.body
+        if i + 1 >= len(body):
+            return False
+        k, v = body[i + 1]
+        following = v.s if k is None and isinstance(v, Whitespace) else v.trivia.indent
+        return following[:1] in (" ", "\t")
 
     def _render_dotted(self, key: Key, table: Table) -> list[str]:
         """Render a table materialized from a dotted key as a list of
