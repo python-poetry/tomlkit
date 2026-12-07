@@ -189,6 +189,38 @@ def test_aot_unwrap() -> None:
             assert_is_ppo(vu, str)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_aot_sort_keeps_all_views_in_sync(reverse: bool, newline: str) -> None:
+    doc = parse(
+        newline.join(
+            [
+                "[[task]]",
+                "rank = 3 # third",
+                "[[task]]",
+                "rank = 1 # first",
+                "[[task]]",
+                "rank = 2 # second",
+            ]
+        )
+    )
+    tasks = doc["task"]
+
+    tasks.sort(key=lambda task: task["rank"], reverse=reverse)
+
+    expected_ranks = [3, 2, 1] if reverse else [1, 2, 3]
+    assert [task["rank"] for task in tasks] == expected_ranks
+    assert [task["rank"] for task in tasks[:]] == expected_ranks
+    assert [task["rank"] for task in tasks.unwrap()] == expected_ranks
+    rendered = doc.as_string()
+    assert [task["rank"] for task in parse(rendered)["task"]] == expected_ranks
+    assert "rank = 3 # third" in rendered
+    assert "rank = 1 # first" in rendered
+    assert "rank = 2 # second" + newline in rendered
+    if newline == "\r\n":
+        assert "\n" not in rendered.replace("\r\n", "")
+
+
 def test_aot_set_item() -> None:
     d = item(["A", {"b": "B"}, ["c", "D"]])
     d[0] = "C"

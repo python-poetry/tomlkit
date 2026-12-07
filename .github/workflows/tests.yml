@@ -50,6 +50,11 @@ jobs:
         shell: bash
         run: |
           poetry config virtualenvs.in-project true
+          # virtualenv 21.16+ cannot create Python 3.9 environments
+          # (pypa/virtualenv#3789). Poetry otherwise installs the latest.
+          if python -c 'import sys; raise SystemExit(0 if sys.version_info < (3, 10) else 1)'; then
+            pipx runpip poetry install 'virtualenv<21.16'
+          fi
           poetry env use python
 
       - name: Set up cache
