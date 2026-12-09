@@ -1067,6 +1067,23 @@ def test_parse_datetime_followed_by_space() -> None:
     assert doc.as_string() == "dt = 2013-01-24 13:48:01.123456 "
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "a = [ 2020-01-01 ]",
+        "a = { b = 2020-01-01 }",
+        "a = [ 2020-01-01 , 1 ]",
+        "a = [ 2020-01-01 # c\n]",
+        "a = [ 2020-01-01 07:32:00 ]",
+        "a = { b = 2020-01-01 07:32:00 }",
+        "a = [ 2020-01-01 07:32:00 # c\n]",
+    ],
+)
+def test_parse_date_followed_by_space_in_container(content: str) -> None:
+    # issue #737
+    assert parse(content).as_string() == content
+
+
 def test_times_behave_like_times() -> None:
     i = item(time(12, 34, 56))
 
