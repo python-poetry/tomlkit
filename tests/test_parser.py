@@ -367,3 +367,18 @@ def test_parser_preserves_valid_numeric_literals(raw: str, expected: float) -> N
 def test_parser_rejects_non_ascii_digits_in_numbers(value: str) -> None:
     with pytest.raises(ParseError):
         parse(f"x = {value}\n")
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "a = { b = 2000-01-13 }\n",
+        "a = [ 2000-01-13 ]\n",
+        "a = [2000-01-13 , 1]\n",
+        "a = [ 2000-01-13 # c\n]\n",
+        "a = { b = 2000-01-13 01:02:03 }\n",
+        "a = [2000-01-13 01:02:03 , 1]\n",
+    ],
+)
+def test_whitespace_after_date_is_preserved_in_containers(content: str) -> None:
+    assert parse(content).as_string() == content
