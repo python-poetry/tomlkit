@@ -1665,12 +1665,24 @@ class Array(Item, _CustomList):  # type: ignore[type-arg]
     def as_string(self) -> str:
         if not self._multiline or not self._value:
             rendered = list(self._iter_items())
+
+            # Horizontal whitespace after a comment doesn't end its line.
+            end = len(rendered)
+            while (
+                end
+                and isinstance(rendered[end - 1], Whitespace)
+                and not rendered[end - 1].as_string().strip(" \t")
+            ):
+                end -= 1
+
+            has_trailing_comment = end > 0 and isinstance(rendered[end - 1], Comment)
+            if has_trailing_comment:
+                del rendered[end:]
+
             inner = "".join(v.as_string() for v in rendered)
-            if rendered and isinstance(rendered[-1], Comment):
-                # A trailing comment (e.g. from add_line(comment=...)) carries
-                # no newline, so keep the closing bracket off the comment line
-                # to produce parseable output (GH #580).
+            if has_trailing_comment:
                 inner += "\n" + self.trivia.indent
+
             return f"[{inner}]"
 
         s = "[\n"
