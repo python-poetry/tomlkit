@@ -706,6 +706,17 @@ def test_array_add_line() -> None:
     )
 
 
+@pytest.mark.parametrize("whitespace", [" ", "\t", "\n"])
+def test_array_add_line_comment_with_trailing_whitespace(whitespace: str) -> None:
+    doc = parse(f"k = [ 1{whitespace}]\n")
+    doc["k"].add_line(3, comment="test")
+
+    result = doc.as_string()
+
+    assert result == "k = [ 1,\n    3, # test\n]\n"
+    assert parse(result)["k"] == [1, 3]
+
+
 def test_array_add_line_single_line_comment_round_trips() -> None:
     # A single-line array whose last rendered element is a trailing comment
     # (from add_line(..., comment=...)) must keep the closing bracket off the
