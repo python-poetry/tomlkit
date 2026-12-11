@@ -549,15 +549,17 @@ class Parser:
                         dt = parse_rfc3339(raw)
                         assert isinstance(dt, datetime.date)
                         date = Date(dt.year, dt.month, dt.day, trivia, raw)
-                        self.mark()
-                        self._src.advance_until(_DATE_TAIL_STOP)
+                        with self._state(save_marker=True) as state:
+                            self.mark()
+                            self._src.advance_until(_DATE_TAIL_STOP)
+                            time_raw = self.extract()
+                            time_part = time_raw.rstrip()
+                            if not time_part:
+                                # Leave trailing whitespace to the enclosing parser.
+                                state.restore = True
+                                return date
 
-                        time_raw = self.extract()
-                        time_part = time_raw.rstrip()
                         trivia.comment_ws = time_raw[len(time_part) :]
-                        if not time_part:
-                            return date
-
                         dt = parse_rfc3339(raw + time_part)
                         assert isinstance(dt, datetime.datetime)
                         return DateTime(

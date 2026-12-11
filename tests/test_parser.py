@@ -77,6 +77,21 @@ a {c = 1, d = 2}
         parser.parse()
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "a = [ 2020-01-01 ]\n",
+        "a = { b = 2020-01-01 }\n",
+        "a = [ 2020-01-01 , 1 ]\n",
+        "a = [ 2020-01-01 # comment\n ]\n",
+        "a = 2020-01-01  # comment\n",
+        "a = [ 2020-01-01 07:32:00]\n",
+    ],
+)
+def test_whitespace_after_local_date_round_trips(content: str) -> None:
+    assert dumps(parse(content)) == content
+
+
 def test_array_close_after_value_round_trips() -> None:
     # The parser skips the value attempt when it is sitting on the closing
     # "]" (a value-less position: an empty or trailing-comma array). This is a
