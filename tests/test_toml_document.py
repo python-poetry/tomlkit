@@ -399,6 +399,38 @@ x = 1
     )
 
 
+def test_deleting_second_key_added_before_a_table_keeps_separator() -> None:
+    content = "[a]\nx = 1\n"
+    doc = parse(content)
+    doc["foo"] = 1
+    doc["bar"] = 2
+
+    del doc["bar"]
+    assert doc.as_string() == "foo = 1\n\n[a]\nx = 1\n"
+
+    doc["baz"] = 3
+    assert doc.as_string() == "foo = 1\nbaz = 3\n\n[a]\nx = 1\n"
+
+    del doc["baz"]
+    assert doc.as_string() == "foo = 1\n\n[a]\nx = 1\n"
+
+    del doc["foo"]
+    assert doc.as_string() == content
+
+
+def test_deleting_first_key_added_before_a_table_keeps_separator() -> None:
+    content = "[a]\nx = 1\n"
+    doc = parse(content)
+    doc["foo"] = 1
+    doc["bar"] = 2
+
+    del doc["foo"]
+    assert doc.as_string() == "bar = 2\n\n[a]\nx = 1\n"
+
+    del doc["bar"]
+    assert doc.as_string() == content
+
+
 def test_toml_document_with_dotted_keys_inside_table(
     example: Callable[[str], str],
 ) -> None:
