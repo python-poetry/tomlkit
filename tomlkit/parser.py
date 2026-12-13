@@ -779,8 +779,10 @@ class Parser:
         if "_" in clean:
             return None
 
-        # int() and float() accept any Unicode decimal digit, TOML only ASCII digits.
-        if not clean.isascii():
+        # int() and float() accept any Unicode decimal digit and strip whitespace
+        # (including ASCII \x0b / \x0c); TOML allows only ASCII digits with no
+        # whitespace inside a numeric token.
+        if not clean.isascii() or clean.strip() != clean:
             return None
 
         # Special float values must be lowercase in the original token.
