@@ -32,6 +32,122 @@ from tomlkit.items import item as _item
 _NOT_SET = object()
 
 
+def _is_emptied_super_table(item: Item) -> bool:
+    """Whether ``item`` is a super table with no renderable content left."""
+    return (
+        isinstance(item, Table)
+        and item.is_super_table()
+        and all(isinstance(v, (Whitespace, Null)) for _, v in item.value.body)
+    )
+
+
+def _emits_header(key: Key, table: Table) -> bool:
+    """Whether rendering ``table`` under ``key`` emits a ``[header]`` line.
+
+    A super table normally renders as nothing but the path prefix of its
+    children, so it opens no scope of its own.
+    """
+    return (
+        not table.is_super_table()
+        or (
+            any(
+                not isinstance(v, (Table, AoT, Whitespace, Null))
+                for _, v in table.value.body
+            )
+            and not key.is_dotted()
+        )
+        or (
+            any(
+                k is not None and k.is_dotted()
+                for k, v in table.value.body
+                if isinstance(v, Table)
+            )
+            and not key.is_dotted()
+        )
+    )
+
+
+def _header_less_emptied_supers(
+    body: list[tuple[Key | None, Item]], prefix: str = "", seen: set[str] | None = None
+) -> list[tuple[str, Table]]:
+    """Every emptied super table reachable without crossing a header.
+
+    An emptied super table has no content left to render, so it silently
+    disappears from the output unless its explicit header is emitted. TOML
+    reads every key/value pair that follows a header into that header's
+    table, so a scope's headers have to be written after the key/value pairs
+    of that scope -- at the end of it -- and that includes the headers of the
+    super tables sitting in the scope, which emit no header to separate them.
+
+    A key that another body item already accounts for -- an array of tables
+    rendering ``[[key]]``, a table rendering its own header, or a table
+    rendering inline pairs under its key -- gets no extra header: it would
+    either be read as a redefinition or capture the key's own content.
+
+    Returns ``(dotted key, table)`` pairs, keyed relative to the scope
+    ``body`` belongs to.
+    """
+    if seen is None:
+        seen = set()
+
+    represented: set[Key] = set()
+    for k, v in body:
+        if k is None:
+            continue
+        if isinstance(v, AoT) or (
+            isinstance(v, Table)
+            and not _is_emptied_super_table(v)
+            and (
+                _emits_header(k, v)
+                or any(
+                    not isinstance(vv, (Table, AoT, Whitespace, Null))
+                    for _, vv in v.value.body
+                )
+            )
+        ):
+            represented.add(k)
+
+    found: list[tuple[str, Table]] = []
+    for k, v in body:
+        if k is None:
+            continue
+        path = f"{prefix}.{k.as_string()}" if prefix else k.as_string()
+        if isinstance(v, Table) and _is_emptied_super_table(v):
+            if k not in represented and path not in seen:
+                seen.add(path)
+                found.append((path, v))
+        elif isinstance(v, Table) and not _emits_header(k, v):
+            found.extend(_header_less_emptied_supers(v.value.body, path, seen))
+    return found
+
+
+def _render_emptied_super(path: str, table: Table) -> str:
+    """Render the explicit header of an emptied super table."""
+    return (
+        f"{table.trivia.indent}"
+        f"[{decode(path)}]"
+        f"{table.trivia.comment_ws}"
+        f"{decode(table.trivia.comment)}"
+        f"{table.trivia.trail or chr(10)}"
+    )
+
+
+def _render_emptied_supers(
+    cur: str, body: list[tuple[Key | None, Item]], prefix: str = ""
+) -> str:
+    """Append the headers of a scope's emptied super tables to its rendering."""
+    for path, table in _header_less_emptied_supers(body, prefix):
+        if (
+            cur.strip(" ")
+            and not cur.strip(" ").endswith("\n")
+            and "\n" not in table.trivia.indent
+        ):
+            cur += "\n"
+        cur += _render_emptied_super(path, table)
+
+    return cur
+
+
 class Container(_CustomDict):  # type: ignore[type-arg]
     """
     A container for items within a TOMLDocument.
@@ -656,7 +772,7 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             else:
                 s += self._render_simple_item(k, v)
 
-        return s
+        return _render_emptied_supers(s, self._body)
 
     def _render_table(self, key: Key, table: Table, prefix: str | None = None) -> str:
         cur = ""
@@ -669,31 +785,8 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             if prefix is not None:
                 _key = prefix + "." + _key
 
-        if (
-            not table.is_super_table()
-            or (
-                any(
-                    not isinstance(v, (Table, AoT, Whitespace, Null))
-                    for _, v in table.value.body
-                )
-                and not key.is_dotted()
-            )
-            or (
-                any(
-                    k is not None and k.is_dotted()
-                    for k, v in table.value.body
-                    if isinstance(v, Table)
-                )
-                and not key.is_dotted()
-            )
-            # An emptied table materialized from a dotted key would render
-            # nothing at all and silently disappear from the output; emit its
-            # explicit header instead.
-            or (
-                key.is_dotted()
-                and all(isinstance(v, (Whitespace, Null)) for _, v in table.value.body)
-            )
-        ):
+        header_emitted = _emits_header(key, table)
+        if header_emitted:
             open_, close = "[", "]"
             if table.is_aot_element():
                 open_, close = "[[", "]]"
@@ -745,6 +838,12 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                     k, v, prefix=_key if key.is_dotted() else None
                 )
 
+        if header_emitted:
+            # A super table opens no scope, so the emptied super tables nested
+            # in this one belong to this scope too, and their headers have to
+            # come after the key/value pairs of this scope.
+            cur = _render_emptied_supers(cur, table.value.body, _key)
+
         return cur
 
     def _render_aot(self, key: Key, aot: AoT, prefix: str | None = None) -> str:
@@ -791,7 +890,7 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             else:
                 cur += self._render_simple_item(k, v)
 
-        return cur
+        return _render_emptied_supers(cur, table.value.body, _key)
 
     def _render_simple_item(
         self, key: Key | None, item: Item, prefix: str | None = None
