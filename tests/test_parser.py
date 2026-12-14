@@ -369,7 +369,6 @@ def test_parser_rejects_non_ascii_digits_in_numbers(value: str) -> None:
         parse(f"x = {value}\n")
 
 
-
 @pytest.mark.parametrize(
     "content",
     [
