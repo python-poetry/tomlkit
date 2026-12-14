@@ -367,3 +367,40 @@ def test_parser_preserves_valid_numeric_literals(raw: str, expected: float) -> N
 def test_parser_rejects_non_ascii_digits_in_numbers(value: str) -> None:
     with pytest.raises(ParseError):
         parse(f"x = {value}\n")
+
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        # The second [a] header redefines a table that was already
+        # declared before the out-of-order [a.c] fragment.
+        "[a]\nx = 1\n[b]\n[a.c]\n[a]\ny = 2\n",
+        "[a]\n[b]\n[a.c]\n[a]\n",
+        "[x.a]\n[y]\n[x.a.c]\n[x.a]\n",
+    ],
+)
+def test_parser_rejects_duplicate_table_after_out_of_order_fragment(
+    content: str,
+) -> None:
+    with pytest.raises(ParseError):
+        parse(content)
+
+
+@pytest.mark.parametrize(
+    "content,expected",
+    [
+        (
+            "[a.c]\n[b]\n[a]\ny = 2\n",
+            {"a": {"c": {}, "y": 2}, "b": {}},
+        ),
+        (
+            "[a]\nx = 1\n[b]\n[a.c]\nz = 3\n",
+            {"a": {"x": 1, "c": {"z": 3}}, "b": {}},
+        ),
+    ],
+)
+def test_parser_accepts_out_of_order_table_fragments(
+    content: str, expected: dict
+) -> None:
+    assert parse(content).unwrap() == expected
