@@ -359,9 +359,7 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                     for idx in indices:
                         existing_key, existing = self._body[idx]
                         if existing_key is not None and existing_key.is_dotted():
-                            raise TOMLKitError(
-                                "Redefinition of an existing table"
-                            )
+                            raise TOMLKitError("Redefinition of an existing table")
                         if (
                             isinstance(existing, Table)
                             and not existing.is_super_table()
