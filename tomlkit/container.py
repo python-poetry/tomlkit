@@ -345,6 +345,30 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                 if not isinstance(current, (Table, AoT)):
                     raise KeyAlreadyPresent(key)
 
+                if not item.is_super_table() and not item.is_aot_element():
+                    # A concrete table header may only be declared once. When
+                    # the existing entry is split into out-of-order fragments,
+                    # `current` is only the last fragment, so an earlier
+                    # concrete fragment (or one created by a dotted key) would
+                    # otherwise be missed: [a] ... [b] ... [a.c] ... [a].
+                    indices = (
+                        current_idx
+                        if isinstance(current_idx, tuple)
+                        else (current_idx,)
+                    )
+                    for idx in indices:
+                        existing_key, existing = self._body[idx]
+                        if existing_key is not None and existing_key.is_dotted():
+                            raise TOMLKitError(
+                                "Redefinition of an existing table"
+                            )
+                        if (
+                            isinstance(existing, Table)
+                            and not existing.is_super_table()
+                            and not existing.is_aot_element()
+                        ):
+                            raise KeyAlreadyPresent(key)
+
                 if item.is_aot_element():
                     # New AoT element found later on
                     # Adding it to the current AoT
