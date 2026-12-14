@@ -398,6 +398,58 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                     return self
                 elif current.is_super_table():
                     if item.is_super_table():
+                        # A concrete table nested inside a super table may
+                        # only be declared once, even when earlier fragments
+                        # of the super table are out of order:
+                        # [x.a] ... [y] ... [x.a.c] ... [x.a]. The merge
+                        # below only sees the last fragment, so check the
+                        # incoming body against every existing fragment.
+                        indices = (
+                            current_idx
+                            if isinstance(current_idx, tuple)
+                            else (current_idx,)
+                        )
+
+                        def _check_redefinition(new_body, fragment_bodies):
+                            for new_key, new_item in new_body:
+                                if (
+                                    new_key is None
+                                    or not isinstance(new_item, Table)
+                                    or new_item.is_aot_element()
+                                ):
+                                    continue
+                                for fragment_body in fragment_bodies:
+                                    for existing_key, existing in fragment_body:
+                                        if (
+                                            existing_key is None
+                                            or existing_key.key != new_key.key
+                                            or not isinstance(existing, Table)
+                                        ):
+                                            continue
+                                        if (
+                                            not new_item.is_super_table()
+                                            and not existing.is_super_table()
+                                            and not existing.is_aot_element()
+                                        ):
+                                            raise KeyAlreadyPresent(new_key)
+                                        if (
+                                            new_item.is_super_table()
+                                            and existing.is_super_table()
+                                        ):
+                                            _check_redefinition(
+                                                new_item.value.body,
+                                                [existing.value.body],
+                                            )
+
+                        _check_redefinition(
+                            item.value.body,
+                            [
+                                self._body[idx][1].value.body
+                                for idx in indices
+                                if isinstance(self._body[idx][1], Table)
+                            ],
+                        )
+
                         # We need to merge both super tables
                         if (
                             key.is_dotted()
