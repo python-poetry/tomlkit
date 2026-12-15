@@ -167,7 +167,17 @@ def _sort_container_body(container: Container, inline: bool = False) -> None:
             new_body.extend(entries)
         new_body.extend(pending)
 
+        old_last = container._previous_item()
         container._body[:] = new_body
+        new_last = container._previous_item()
+
+        # A comment at the end of a file needs a newline if another key follows.
+        if old_last is not None and new_last is not None and old_last is not new_last:
+            end = _last_rendered_item(old_last)
+            if not isinstance(end, Whitespace) and "\n" not in end.trivia.trail:
+                newline = "\r\n" if new_last.trivia.trail.endswith("\r\n") else "\n"
+                end.trivia.trail += newline
+
         container._map = {}
         for index, (key, _value) in enumerate(new_body):
             if key is not None:
@@ -175,6 +185,16 @@ def _sort_container_body(container: Container, inline: bool = False) -> None:
 
     for _key, value in container._body:
         _sort_item_keys(value)
+
+
+def _last_rendered_item(value: Item) -> Item:
+    if isinstance(value, AoT) and value:
+        value = value[-1]
+    if isinstance(value, Table):
+        child = value.value._previous_item()
+        if child is not None:
+            return _last_rendered_item(child)
+    return value
 
 
 def _sort_item_keys(value: Item) -> None:
