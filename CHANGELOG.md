@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve the existing file when `TOMLFile.write()` cannot encode a document as UTF-8. ([#722](https://github.com/python-poetry/tomlkit/pull/722))
+
 ## [0.15.3] - 2026-11-24
 
 ### Changed
