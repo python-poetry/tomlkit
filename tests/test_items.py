@@ -1516,6 +1516,41 @@ def test_emptying_nested_dotted_key_inside_inline_table() -> None:
     assert parse(doc.as_string()) == doc
 
 
+@pytest.mark.parametrize(
+    ("content", "path", "deleted", "expected"),
+    [
+        ("a = {b.c.d = 1, b.c.e = 2}\n", ["b", "c"], ["d"], {"e": 2}),
+        ("a = {b.c.d = 1, b.c.e = 2}\n", ["b", "c"], ["e"], {"d": 1}),
+        (
+            "a = {b.c.d = 1, b.c.e = 2, b.c.f = 3}\n",
+            ["b", "c"],
+            ["e"],
+            {"d": 1, "f": 3},
+        ),
+        ("a = {b.c.d = 1, b.c.e = 2}\n", ["b", "c"], ["d", "e"], {}),
+        ("a = {b.c.d.e = 1, b.c.d.f = 2}\n", ["b", "c", "d"], ["e"], {"f": 2}),
+    ],
+)
+def test_deleting_one_of_several_nested_dotted_keys_inside_inline_table(
+    content: str, path: list[str], deleted: list[str], expected: dict[str, int]
+) -> None:
+    doc = parse(content)
+    for key in deleted:
+        table = doc["a"]
+        for part in path:
+            table = table[part]
+        del table[key]
+
+    # The emptied part must not render as ``b.c = {}`` next to the
+    # remaining ``b.c.x`` keys, which would define ``b.c`` twice.
+    reparsed = parse(doc.as_string())
+    assert reparsed == doc
+    reparsed_table = reparsed["a"]
+    for key in path:
+        reparsed_table = reparsed_table[key]
+    assert reparsed_table == expected
+
+
 def test_appending_to_comma_first_array_does_not_double_separator() -> None:
     doc = parse(
         """\
