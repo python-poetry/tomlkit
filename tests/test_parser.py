@@ -396,3 +396,28 @@ def test_parser_rejects_non_toml_whitespace_after_numbers(doc: str) -> None:
 def test_parser_accepts_toml_whitespace_after_numbers() -> None:
     assert parse("a=1 \t\r\n").unwrap() == {"a": 1}
     assert parse("a=[ 1\t ]\n").unwrap() == {"a": [1]}
+
+
+@pytest.mark.parametrize(
+    ("doc", "expected"),
+    [
+        (
+            "[[a]]\n[[a]]\n[[a.a.c]]\nx = 1\n[[a.a.d]]\ny = 2\n",
+            {"a": [{}, {"a": {"c": [{"x": 1}], "d": [{"y": 2}]}}]},
+        ),
+        (
+            "[[a]]\n[[a]]\n[a.a.c]\n[[a.a.d]]\n",
+            {"a": [{}, {"a": {"c": {}, "d": [{}]}}]},
+        ),
+        (
+            "[[a]]\n[[a]]\n[a.b]\n[[a.b.a.c]]\nx = 1\n[[a.b.a.d]]\ny = 2\n",
+            {"a": [{}, {"b": {"a": {"c": [{"x": 1}], "d": [{"y": 2}]}}}]},
+        ),
+    ],
+)
+def test_implicit_super_table_named_like_the_enclosing_aot(doc, expected):
+    # The implicit table "a.a" is a plain table inside the last [[a]] element,
+    # not an array of tables, and the document is written back unchanged.
+    parsed = parse(doc)
+    assert parsed.unwrap() == expected
+    assert parsed.as_string() == doc
