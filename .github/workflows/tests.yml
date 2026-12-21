@@ -50,7 +50,6 @@ jobs:
         shell: bash
         run: |
           poetry config virtualenvs.in-project true
-          poetry env use python
 
       - name: Set up cache
         uses: actions/cache@v5
@@ -66,7 +65,10 @@ jobs:
 
       - name: Install dependencies
         shell: bash
+        # Create the venv with the stdlib: the virtualenv release Poetry uses
+        # no longer creates Python 3.9 environments.
         run: |
+          [ -d .venv ] || python -m venv .venv
           poetry install
 
       - name: Run tests
