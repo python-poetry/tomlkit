@@ -11,6 +11,7 @@
 - `item()` and `dumps()` now write the underlying characters of a `str` subclass instead of calling its `__str__` method, so `str`-based `Enum` members and custom string wrappers round-trip again instead of being serialized as e.g. `"Color.RED"` or producing invalid TOML. This was a regression from the single-pass escaping added in 0.15.3. ([#725](https://github.com/python-poetry/tomlkit/issues/725))
 - The parser now rejects numbers with non-ASCII digits, such as `1٠` or `1０`. Previously `int()` and `float()` converted them, so an invalid document parsed to a wrong value. ([#728](https://github.com/python-poetry/tomlkit/pull/728))
 - Fix deleting one of several nested dotted keys inside an inline table writing invalid TOML: deleting `c` from `x = {a.b.c = 1, a.b.d = 2}` gave `x = {a.b = {}, a.b.d = 2}`, which defines `a.b` twice. The emptied part is now removed from the document, as it already was for a single-level dotted key. ([#732](https://github.com/python-poetry/tomlkit/pull/732))
+- Fix `String.__add__` (and `+=`) writing invalid TOML or a different value: a literal string that cannot hold the result (e.g. `'it' + "'s"`) now becomes a basic string, a `String` of another quoting style is appended by value instead of by its raw text, and appending to a multiline string no longer loses a leading newline, closes the string early on adjacent quotes, or drops whitespace after a line ending backslash. ([#733](https://github.com/python-poetry/tomlkit/pull/733))
 
 ## [0.15.3] - 2026-11-24
 
