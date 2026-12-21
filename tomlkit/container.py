@@ -345,6 +345,28 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                 if not isinstance(current, (Table, AoT)):
                     raise KeyAlreadyPresent(key)
 
+                if not item.is_super_table() and not item.is_aot_element():
+                    # A concrete table header may only be declared once. When
+                    # the existing entry is split into out-of-order fragments,
+                    # `current` is only the last fragment, so an earlier
+                    # concrete fragment (or one created by a dotted key) would
+                    # otherwise be missed: [a] ... [b] ... [a.c] ... [a].
+                    indices = (
+                        current_idx
+                        if isinstance(current_idx, tuple)
+                        else (current_idx,)
+                    )
+                    for idx in indices:
+                        existing_key, existing = self._body[idx]
+                        if existing_key is not None and existing_key.is_dotted():
+                            raise TOMLKitError("Redefinition of an existing table")
+                        if (
+                            isinstance(existing, Table)
+                            and not existing.is_super_table()
+                            and not existing.is_aot_element()
+                        ):
+                            raise KeyAlreadyPresent(key)
+
                 if item.is_aot_element():
                     # New AoT element found later on
                     # Adding it to the current AoT
@@ -376,6 +398,58 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                     return self
                 elif current.is_super_table():
                     if item.is_super_table():
+                        # A concrete table nested inside a super table may
+                        # only be declared once, even when earlier fragments
+                        # of the super table are out of order:
+                        # [x.a] ... [y] ... [x.a.c] ... [x.a]. The merge
+                        # below only sees the last fragment, so check the
+                        # incoming body against every existing fragment.
+                        indices = (
+                            current_idx
+                            if isinstance(current_idx, tuple)
+                            else (current_idx,)
+                        )
+
+                        def _check_redefinition(new_body, fragment_bodies):
+                            for new_key, new_item in new_body:
+                                if (
+                                    new_key is None
+                                    or not isinstance(new_item, Table)
+                                    or new_item.is_aot_element()
+                                ):
+                                    continue
+                                for fragment_body in fragment_bodies:
+                                    for existing_key, existing in fragment_body:
+                                        if (
+                                            existing_key is None
+                                            or existing_key.key != new_key.key
+                                            or not isinstance(existing, Table)
+                                        ):
+                                            continue
+                                        if (
+                                            not new_item.is_super_table()
+                                            and not existing.is_super_table()
+                                            and not existing.is_aot_element()
+                                        ):
+                                            raise KeyAlreadyPresent(new_key)
+                                        if (
+                                            new_item.is_super_table()
+                                            and existing.is_super_table()
+                                        ):
+                                            _check_redefinition(
+                                                new_item.value.body,
+                                                [existing.value.body],
+                                            )
+
+                        _check_redefinition(
+                            item.value.body,
+                            [
+                                self._body[idx][1].value.body
+                                for idx in indices
+                                if isinstance(self._body[idx][1], Table)
+                            ],
+                        )
+
                         # We need to merge both super tables
                         if (
                             key.is_dotted()
