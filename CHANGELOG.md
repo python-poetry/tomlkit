@@ -12,6 +12,7 @@
 - The parser now rejects numbers with non-ASCII digits, such as `1٠` or `1０`. Previously `int()` and `float()` converted them, so an invalid document parsed to a wrong value. ([#728](https://github.com/python-poetry/tomlkit/pull/728))
 - Fix a key added to a parsed inline table with a single entry (or none) being written after a bare `,`: setting `c` on `a = {b = 1}` gave `a = {b = 1,c = 2}`. It now gives `a = {b = 1, c = 2}`, as it already did for tables with two or more entries. A dict appended to an array is written the same way.
 - Fix deleting one of several nested dotted keys inside an inline table writing invalid TOML: deleting `c` from `x = {a.b.c = 1, a.b.d = 2}` gave `x = {a.b = {}, a.b.d = 2}`, which defines `a.b` twice. The emptied part is now removed from the document, as it already was for a single-level dotted key. ([#732](https://github.com/python-poetry/tomlkit/pull/732))
+- Fix the whitespace after a local date, or a datetime written with a space separator, being dropped when the value is inside an array or inline table: `a = [ 2020-01-01 ]` was written back as `a = [ 2020-01-01]`, and a comment after the value ended up against it. ([#737](https://github.com/python-poetry/tomlkit/issues/737))
 
 ## [0.15.3] - 2026-11-24
 
