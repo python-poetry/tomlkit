@@ -7,6 +7,7 @@ import string
 from typing import Any
 from typing import Callable
 
+from tomlkit._utils import _SURROGATE
 from tomlkit._utils import RFC_3339_LOOSE
 from tomlkit._utils import _escaped
 from tomlkit._utils import parse_rfc3339
@@ -105,6 +106,17 @@ class Parser:
         # Input to parse
         if isinstance(string, bytes):
             string = string.decode("utf-8")
+
+        # A str input can carry unpaired surrogates, which are not Unicode
+        # scalar values and cannot appear in a UTF-8 TOML document. Reject
+        # them up front, as surrogate \u escapes already are, instead of
+        # accepting a document that cannot be written back out.
+        match = _SURROGATE.search(string)
+        if match:
+            idx = match.start()
+            line = string.count("\n", 0, idx) + 1
+            col = idx - (string.rfind("\n", 0, idx) + 1)
+            raise InvalidUnicodeValueError(line, col)
 
         self._src = Source(string)
 

@@ -211,6 +211,15 @@ def test_parser_rejects_surrogate_unicode_escapes(content: str) -> None:
 
 @pytest.mark.parametrize(
     "content",
+    ['a = "\ud800"', '"\udfff" = 1', "# \udc00\na = 1"],
+)
+def test_parser_rejects_raw_unpaired_surrogates(content: str) -> None:
+    with pytest.raises(InvalidUnicodeValueError):
+        Parser(content).parse()
+
+
+@pytest.mark.parametrize(
+    "content",
     [
         r'a = "\u12_3"',
         r'a = "\u 123"',

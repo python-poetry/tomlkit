@@ -123,8 +123,28 @@ _compact_escapes = {
 _basic_escapes = CONTROL_CHARS | {'"', "\\"}
 
 
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def validate_no_surrogates(text: str, subject: str) -> None:
+    """Reject unpaired surrogates, which are not Unicode scalar values.
+
+    TOML documents are UTF-8 text, so a lone surrogate (U+D800 to U+DFFF)
+    has no valid representation: writing it out produces text that no
+    UTF-8 writer can encode. The parser already rejects surrogate
+    ``\\u`` escapes; generated keys, strings and comments must not
+    smuggle the same characters in through the Python API.
+    """
+    match = _SURROGATE.search(text)
+    if match:
+        raise ValueError(
+            f"{subject} cannot contain unpaired surrogate character {match.group()!r}"
+        )
+
+
 def validate_comment(comment: str, *, multiline: bool = False) -> None:
     """Reject forbidden controls, optionally allowing LF and CRLF line endings."""
+    validate_no_surrogates(comment, "Comment")
     if not multiline and ("\n" in comment or "\r" in comment):
         raise ValueError("Comment cannot contain line breaks")
     for char in comment.replace("\r\n", "\n"):
