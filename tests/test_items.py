@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import ctypes
+import json
 import math
 import pickle
 import sys
@@ -40,6 +41,28 @@ from tomlkit.items import Time
 from tomlkit.items import Trivia
 from tomlkit.items import item
 from tomlkit.parser import Parser
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_array_sort_updates_serialized_values(reverse: bool) -> None:
+    document = parse("values = [3, 1, 2]\n")
+    values = document["values"]
+    values.sort(reverse=reverse)
+    expected = [3, 2, 1] if reverse else [1, 2, 3]
+    assert values == expected
+    assert parse(document.as_string())["values"] == expected
+    values[1] = 4
+    expected[1] = 4
+    assert parse(document.as_string())["values"] == expected
+
+
+def test_array_sort_with_key_preserves_formatting() -> None:
+    document = parse('values = [\n  "bb", # first\n  "a", # second\n  "ccc",\n]\n')
+    document["values"].sort(key=len)
+    assert document.as_string() == (
+        'values = [\n  "a", # first\n  "bb", # second\n  "ccc",\n]\n'
+    )
+    assert document["values"] == ["a", "bb", "ccc"]
 
 
 @pytest.fixture()
@@ -113,11 +136,11 @@ def test_item_base_has_no_unwrap() -> None:
 
 
 def test_integer_unwrap() -> None:
-    elementary_test(item(666), int)
+    elementary_test(item(666), int, 666)
 
 
 def test_float_unwrap() -> None:
-    elementary_test(item(2.78), float)
+    elementary_test(item(2.78), float, 2.78)
 
 
 @pytest.mark.skipif(
@@ -133,25 +156,25 @@ def test_float_is_not_a_sequence() -> None:
 
 
 def test_false_unwrap() -> None:
-    elementary_test(item(False), bool)
+    elementary_test(item(False), bool, False)
 
 
 def test_true_unwrap() -> None:
-    elementary_test(item(True), bool)
+    elementary_test(item(True), bool, True)
 
 
 def test_datetime_unwrap() -> None:
     dt = datetime.now(tz=timezone.utc)
-    elementary_test(item(dt), datetime)
+    elementary_test(item(dt), datetime, dt)
 
 
 def test_string_unwrap() -> None:
-    elementary_test(item("hello"), str)
+    elementary_test(item("hello"), str, "hello")
 
 
 def test_null_unwrap() -> None:
     n = Null()
-    elementary_test(n, type(None))
+    elementary_test(n, type(None), None)
 
 
 def test_aot_unwrap() -> None:
@@ -179,14 +202,101 @@ def test_aot_set_item() -> None:
     assert d[0][1] == "C"
 
 
+@pytest.mark.parametrize(
+    ("index", "replacement", "expected"),
+    [
+        (slice(0, 1), [{"x": 4}, {"x": 5}], [4, 5, 2, 3]),
+        (slice(1, 1), [{"x": 4}], [1, 4, 2, 3]),
+        (slice(-1, None), [{"x": 4}], [1, 2, 4]),
+        (slice(None, None, 2), [{"x": 4}, {"x": 5}], [4, 2, 5]),
+        (slice(None, None, -2), [{"x": 4}, {"x": 5}], [5, 2, 4]),
+        (slice(1, 2), [], [1, 3]),
+        (slice(1, 1), [], [1, 2, 3]),
+    ],
+)
+def test_aot_slice_assignment_renders_tables(
+    index: slice, replacement: list[dict[str, int]], expected: list[int]
+) -> None:
+    doc = parse("[[a]]\nx = 1\n[[a]]\nx = 2\n[[a]]\nx = 3\n")
+    a = doc["a"]
+    a[index] = replacement
+    expected_tables = [{"x": value} for value in expected]
+    assert a.unwrap() == expected_tables
+    assert a == expected_tables
+    assert json.loads(json.dumps(doc)) == {"a": expected_tables}
+    assert all(isinstance(table, Table) for table in a)
+    assert parse(doc.as_string()).unwrap() == doc.unwrap()
+
+
+def test_aot_slice_assignment_accepts_tables() -> None:
+    doc = parse("[[a]]\nx = 1\n[[a]]\nx = 2\n")
+    replacement = item({"x": 3})
+    doc["a"][:1] = [replacement]
+    assert doc["a"][0] is replacement
+    assert parse(doc.as_string()).unwrap() == {"a": [{"x": 3}, {"x": 2}]}
+
+
+def test_aot_slice_assignment_invalid_length_does_not_mutate() -> None:
+    source = "[[a]]\nx = 1\n[[a]]\nx = 2\n[[a]]\nx = 3\n"
+    doc = parse(source)
+    with pytest.raises(ValueError, match="extended slice"):
+        doc["a"][::2] = [{"x": 4}]
+    assert doc.as_string() == source
+    assert doc.unwrap() == {"a": [{"x": 1}, {"x": 2}, {"x": 3}]}
+
+
+def test_aot_slice_assignment_empty() -> None:
+    doc = parse("[[a]]\nx = 1\n")
+    doc["a"][:] = []
+    assert len(doc["a"]) == 0
+    assert doc["a"].unwrap() == []
+    assert doc["a"] == []
+    assert json.loads(json.dumps(doc)) == {"a": []}
+
+
+def test_aot_integer_assignment_updates_list_storage() -> None:
+    doc = parse("[[a]]\nx = 1\n[[a]]\nx = 2\n")
+    doc["a"][0] = {"x": 3}
+    assert doc["a"] == [{"x": 3}, {"x": 2}]
+    assert json.loads(json.dumps(doc)) == doc.unwrap()
+    assert parse(doc.as_string()).unwrap() == doc.unwrap()
+
+
+@pytest.mark.parametrize(
+    "index", [0, -1, slice(None), slice(None, None, 2), slice(None, None, -2)]
+)
+@pytest.mark.parametrize("invalid", [42, "text", [1, 2], api.inline_table()])
+def test_aot_assignment_rejects_non_tables_without_mutation(
+    index: int | slice, invalid: Any
+) -> None:
+    source = "[[a]]\nx = 1\n[[a]]\nx = 2\n[[a]]\nx = 3\n"
+    doc = parse(source)
+    replacement = [{"x": 3}, invalid] if isinstance(index, slice) else invalid
+    with pytest.raises(ValueError, match="Unsupported assignment value type"):
+        doc["a"][index] = replacement
+    assert doc.as_string() == source
+    assert doc["a"] == [{"x": 1}, {"x": 2}, {"x": 3}]
+    assert doc.unwrap() == {"a": [{"x": 1}, {"x": 2}, {"x": 3}]}
+    assert json.loads(json.dumps(doc)) == doc.unwrap()
+
+
+def test_aot_delete_after_slice_insertion() -> None:
+    doc = parse("[[a]]\nx = 1\n")
+    doc["a"][1:1] = [{"x": 2}]
+    del doc["a"][1]
+    assert doc["a"] == [{"x": 1}]
+    assert json.loads(json.dumps(doc)) == doc.unwrap()
+    assert parse(doc.as_string()).unwrap() == doc.unwrap()
+
+
 def test_time_unwrap() -> None:
     t = time(3, 8, 14)
-    elementary_test(item(t), time)
+    elementary_test(item(t), time, t)
 
 
 def test_date_unwrap() -> None:
     d = date.today()
-    elementary_test(item(d), date)
+    elementary_test(item(d), date, d)
 
 
 def test_array_unwrap() -> None:
@@ -556,10 +666,96 @@ x = [
     )
 
 
+@pytest.mark.parametrize(
+    "content, expected",
+    [
+        (
+            "x = [\n    1, 2,  # one\n    3, 4,  # two\n]\n",
+            "x = [\n    1, 2,  # one\n    3, 4,  # two\n    5,\n]\n",
+        ),
+        (
+            "x = [\n    1, 2,  # one\n    3, 4  # two\n]\n",
+            "x = [\n    1, 2,  # one\n    3, 4,  # two\n    5\n]\n",
+        ),
+        (
+            "x = [\n  1, 2,  # one\n  3, 4,  # two\n]\n",
+            "x = [\n  1, 2,  # one\n  3, 4,  # two\n  5,\n]\n",
+        ),
+        ("x = [1, 2,  # one\n]\n", "x = [1, 2,  # one\n    5,\n]\n"),
+        (
+            "x = [\r\n    1, 2,  # one\r\n]\r\n",
+            "x = [\r\n    1, 2,  # one\r\n    5,\r\n]\r\n",
+        ),
+        (
+            "x = [\n  0,\n    1, 2,  # one\n]\n",
+            "x = [\n  0,\n    1, 2,  # one\n    5,\n]\n",
+        ),
+        ("x = [\n\n    1, 2,  # one\n]\n", "x = [\n\n    1, 2,  # one\n    5,\n]\n"),
+        ("x = [\n\t1, 2,  # one\n]\n", "x = [\n\t1, 2,  # one\n\t5,\n]\n"),
+        ("x = [\n  1,2 # c\n]\n", "x = [\n  1,2, # c\n  5\n]\n"),
+        (
+            "x = [\n      1 # one\n     ,2  # two\n    ]\n",
+            "x = [\n      1 # one\n     ,2  # two\n     ,5\n    ]\n",
+        ),
+    ],
+)
+def test_append_after_trailing_comment_on_shared_line(
+    content: str, expected: str
+) -> None:
+    doc = parse(content)
+    doc["x"].append(5)
+
+    assert doc.as_string() == expected
+    assert parse(doc.as_string())["x"] == [*parse(content)["x"], 5]
+
+
+def test_append_after_add_line_with_comment() -> None:
+    a = api.array()
+    a.add_line(1, 2, comment="one")
+    a.append(3)
+
+    assert a.as_string() == "[\n    1, 2, # one\n    3]"
+    assert parse(f"x = {a.as_string()}")["x"] == [1, 2, 3]
+
+
+def test_append_after_add_line_with_comment_without_newline() -> None:
+    a = api.array()
+    a.add_line(1, 2, comment="one", newline=False)
+    a.append(3)
+
+    assert a.as_string() == "[    1, 2, # one\n    3]"
+    assert parse(f"x = {a.as_string()}")["x"] == [1, 2, 3]
+
+
+def test_append_after_add_line_with_comment_without_indent() -> None:
+    a = api.array()
+    a.add_line(1, comment="c", indent="", newline=False)
+    a.append(3)
+
+    assert a.as_string() == "[1, # c\n    3]"
+    assert parse(f"x = {a.as_string()}")["x"] == [1, 3]
+
+
+def test_append_comment_after_trailing_comment() -> None:
+    a = api.array()
+    a.add_line(1, 2, comment="one")
+    a.append(api.comment("x"))
+
+    assert a.as_string() == "[\n    1, 2, # one\n    # x\n\n]"
+    assert parse(f"x = {a.as_string()}")["x"] == [1, 2]
+
+
+def test_append_whitespace_after_trailing_comment() -> None:
+    doc = parse("x = [\n    1, 2,  # one\n]\n")
+    doc["x"].append(api.ws(" "))
+
+    assert parse(doc.as_string())["x"] == [1, 2]
+
+
 def test_append_dict_to_array() -> None:
     doc = parse("x = []")
     doc["x"].append({"name": "John Doe", "email": "john@doe.com"})
-    expected = 'x = [{name = "John Doe",email = "john@doe.com"}]'
+    expected = 'x = [{name = "John Doe", email = "john@doe.com"}]'
     assert doc.as_string() == expected
     # Make sure the produced string is valid
     assert parse(doc.as_string()) == doc
@@ -800,6 +996,52 @@ def test_floats_behave_like_floats() -> None:
     assert doc.as_string() == "float = +35.12"
 
 
+@pytest.mark.parametrize("value", [-3.5, -2.5, 2.5, 3.5])
+@pytest.mark.parametrize("mode", ["omitted", "none", "direct"])
+def test_float_round_without_digits_returns_integer(value: float, mode: str) -> None:
+    wrapped = item(value)
+    if mode == "omitted":
+        result = round(wrapped)
+    elif mode == "none":
+        result = round(wrapped, None)
+    else:
+        result = wrapped.__round__(None)
+
+    assert isinstance(result, Integer)
+    assert result == round(value)
+    assert list(range(abs(result))) == list(range(abs(round(value))))
+    assert result.as_string() == str(round(value))
+
+
+@pytest.mark.parametrize("ndigits", [-1, 0, 1, 2])
+def test_float_round_with_digits_remains_float(ndigits: int) -> None:
+    value = 12.345
+    result = round(item(value), ndigits)
+    assert isinstance(result, float)
+    assert result == round(value, ndigits)
+    assert result.as_string() == str(round(value, ndigits))
+
+
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [(math.inf, OverflowError), (-math.inf, OverflowError), (math.nan, ValueError)],
+)
+def test_float_round_nonfinite_raises(value: float, error: type[Exception]) -> None:
+    with pytest.raises(error):
+        round(item(value))
+
+
+def test_float_round_to_integer_preserves_trivia() -> None:
+    content = "count = +2.5  # keep\n"
+    doc = parse(content)
+    original = doc["count"]
+    result = round(original)
+    assert result.trivia is not original.trivia
+    doc["count"] = result
+    assert doc.as_string() == "count = +2  # keep\n"
+    assert parse(doc.as_string())["count"] == 2
+
+
 def test_datetimes_behave_like_datetimes(tz_utc: tzinfo, tz_pst: tzinfo) -> None:
     i = item(datetime(2018, 7, 22, 12, 34, 56))
 
@@ -826,6 +1068,18 @@ def test_datetimes_behave_like_datetimes(tz_utc: tzinfo, tz_pst: tzinfo) -> None
     doc["dt"] += timedelta(days=1)
 
     assert doc.as_string() == "dt = 2018-07-23T12:34:56-05:00"
+
+
+def test_datetime_astimezone_defaults_to_local_timezone() -> None:
+    value = parse("time = 1979-05-27T07:32:00Z # birthday\n")["time"]
+    expected = datetime(1979, 5, 27, 7, 32, tzinfo=timezone.utc).astimezone()
+
+    result = value.astimezone()
+
+    assert isinstance(result, DateTime)
+    assert result.unwrap() == expected
+    assert result.as_string() == expected.isoformat()
+    assert result == value.astimezone(None)
 
 
 @pytest.mark.parametrize("fold", [0, 1])
@@ -899,6 +1153,23 @@ def test_parse_datetime_followed_by_space() -> None:
     assert doc.as_string() == "dt = 2013-01-24 13:48:01.123456 "
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "a = [ 2020-01-01 ]",
+        "a = { b = 2020-01-01 }",
+        "a = [ 2020-01-01 , 1 ]",
+        "a = [ 2020-01-01 # c\n]",
+        "a = [ 2020-01-01 07:32:00 ]",
+        "a = { b = 2020-01-01 07:32:00 }",
+        "a = [ 2020-01-01 07:32:00 # c\n]",
+    ],
+)
+def test_parse_date_followed_by_space_in_container(content: str) -> None:
+    # issue #737
+    assert parse(content).as_string() == content
+
+
 def test_times_behave_like_times() -> None:
     i = item(time(12, 34, 56))
 
@@ -965,6 +1236,44 @@ def test_time_with_tzinfo_renders_as_local_time() -> None:
     j = i.replace(hour=13)
     assert j.as_string() == "13:32:00"
     assert parse(f"t = {j.as_string()}")["t"] == time(13, 32)
+
+
+@pytest.mark.parametrize(
+    "offset",
+    [
+        timedelta(seconds=30),
+        timedelta(hours=1, seconds=1),
+        -timedelta(minutes=44, seconds=30),
+        timedelta(microseconds=1),
+    ],
+)
+def test_datetime_with_sub_minute_offset_renders_valid_toml(
+    offset: timedelta,
+) -> None:
+    # TOML offsets are whole minutes (``HH:MM``), but ``isoformat`` adds
+    # seconds for other offsets, such as the LMT offsets zoneinfo gives for
+    # historical dates. Such a value is written as the same instant in UTC.
+    value = datetime(1900, 1, 1, 12, 0, tzinfo=timezone(offset))
+
+    i = item(value)
+    assert parse(f"dt = {i.as_string()}")["dt"] == value
+    assert parse(api.dumps({"dt": value}))["dt"] == value
+
+    j = item(datetime(2020, 1, 1, tzinfo=timezone.utc)).astimezone(timezone(offset))
+    assert parse(f"dt = {j.as_string()}")["dt"] == j
+
+    k = item(datetime(2020, 1, 1)).replace(tzinfo=timezone(offset))
+    assert parse(f"dt = {k.as_string()}")["dt"] == k
+
+
+def test_datetime_with_sub_minute_offset_keeps_value_fields() -> None:
+    value = datetime(1900, 1, 1, 12, 0, tzinfo=timezone(timedelta(seconds=30)))
+    i = item(value)
+
+    assert i.as_string() == "1900-01-01T11:59:30Z"
+    assert i == value
+    assert i.hour == 12
+    assert i.tzinfo == timezone(timedelta(seconds=30))
 
 
 def test_strings_behave_like_strs() -> None:
@@ -1213,6 +1522,32 @@ def test_appending_to_compact_inline_table_uses_spaced_separator() -> None:
     assert parse(doc.as_string()) == {"a": {"x": 1, "y": 2, "z": 3}}
 
 
+def test_adding_to_single_entry_inline_table_uses_spaced_separator() -> None:
+    # A table with a single entry has no separator to copy, so a key added
+    # after parsing must still get ", " rather than a bare "," ("b = 1,c = 2").
+    doc = parse("a = {b = 1}\n")
+    doc["a"]["c"] = 2
+    doc["a"]["d"] = {"e": 1}
+
+    assert doc.as_string() == "a = {b = 1, c = 2, d = {e = 1}}\n"
+    assert parse(doc.as_string()) == {"a": {"b": 1, "c": 2, "d": {"e": 1}}}
+
+
+def test_adding_to_empty_parsed_inline_table_uses_spaced_separator() -> None:
+    doc = parse("a = {}\n")
+    doc["a"]["x"] = 1
+    doc["a"]["y"] = 2
+
+    assert doc.as_string() == "a = {x = 1, y = 2}\n"
+
+
+def test_adding_to_padded_single_entry_inline_table_keeps_one_space() -> None:
+    doc = parse("a = { b = 1 }\n")
+    doc["a"]["c"] = 2
+
+    assert doc.as_string() == "a = { b = 1, c = 2}\n"
+
+
 def test_append_key_after_inline_table_trailing_comment() -> None:
     doc = parse("tbl = {\n    p = { k = 1 },\n    q = { k = 2 }  # comment\n}\n")
     doc["tbl"]["added"] = 3
@@ -1281,6 +1616,68 @@ def test_adding_to_nested_dotted_key_inside_inline_table() -> None:
     assert rendered == "a = {b.c.e = 1, b.c.g = 2}\n"
     assert parse(rendered) == {"a": {"b": {"c": {"e": 1, "g": 2}}}}
     assert parse(rendered).as_string() == rendered
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("a = {x = 1, b.c = 1, y = 2}\n", "a = {x = 1, b = {}, y = 2}\n"),
+        ("a = {x = 1, b.c = 1}\n", "a = {x = 1, b = {}}\n"),
+        ("a = {b.c = 1, y = 2}\n", "a = {b = {}, y = 2}\n"),
+        ("a = {b.c = 1}\n", "a = {b = {}}\n"),
+    ],
+)
+def test_emptying_dotted_key_inside_inline_table(content: str, expected: str) -> None:
+    doc = parse(content)
+    del doc["a"]["b"]["c"]
+
+    # With nothing left under the ``b.`` prefix, the table must still render
+    # as a key, not as an empty slot between two commas.
+    assert doc.as_string() == expected
+    assert parse(expected) == doc
+
+
+def test_emptying_nested_dotted_key_inside_inline_table() -> None:
+    doc = parse("a = {x = 1, b.c.d = 1, y = 2}\n")
+    del doc["a"]["b"]["c"]["d"]
+
+    assert doc.as_string() == "a = {x = 1, b.c = {}, y = 2}\n"
+    assert parse(doc.as_string()) == doc
+
+
+@pytest.mark.parametrize(
+    ("content", "path", "deleted", "expected"),
+    [
+        ("a = {b.c.d = 1, b.c.e = 2}\n", ["b", "c"], ["d"], {"e": 2}),
+        ("a = {b.c.d = 1, b.c.e = 2}\n", ["b", "c"], ["e"], {"d": 1}),
+        (
+            "a = {b.c.d = 1, b.c.e = 2, b.c.f = 3}\n",
+            ["b", "c"],
+            ["e"],
+            {"d": 1, "f": 3},
+        ),
+        ("a = {b.c.d = 1, b.c.e = 2}\n", ["b", "c"], ["d", "e"], {}),
+        ("a = {b.c.d.e = 1, b.c.d.f = 2}\n", ["b", "c", "d"], ["e"], {"f": 2}),
+    ],
+)
+def test_deleting_one_of_several_nested_dotted_keys_inside_inline_table(
+    content: str, path: list[str], deleted: list[str], expected: dict[str, int]
+) -> None:
+    doc = parse(content)
+    for key in deleted:
+        table = doc["a"]
+        for part in path:
+            table = table[part]
+        del table[key]
+
+    # The emptied part must not render as ``b.c = {}`` next to the
+    # remaining ``b.c.x`` keys, which would define ``b.c`` twice.
+    reparsed = parse(doc.as_string())
+    assert reparsed == doc
+    reparsed_table = reparsed["a"]
+    for key in path:
+        reparsed_table = reparsed_table[key]
+    assert reparsed_table == expected
 
 
 def test_appending_to_comma_first_array_does_not_double_separator() -> None:
@@ -1708,3 +2105,35 @@ def test_out_of_order_table_proxy_membership() -> None:
         _ = 123 in table
     # membership must not resolve values or mutate the document
     assert doc.as_string() == content
+
+
+@pytest.mark.parametrize("inline", [False, True])
+@pytest.mark.parametrize("literal, expected", [("0", 0), ("false", False), ('""', "")])
+def test_table_setdefault_existing_key_without_default(
+    inline: bool, literal: str, expected: int | bool | str
+) -> None:
+    if inline:
+        source = f"settings = {{ value = {literal} }} # preserve formatting\n"
+    else:
+        source = f"[settings] # preserve formatting\nvalue = {literal}\n"
+    document = parse(source)
+    settings = document["settings"]
+    assert isinstance(settings, (Table, InlineTable))
+
+    assert settings.setdefault("value") == expected
+    assert api.dumps(document) == source
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_table_setdefault_missing_key_without_default_preserves_document(
+    inline: bool,
+) -> None:
+    from tomlkit.exceptions import ConvertError
+
+    source = "settings = { value = 1 }\n" if inline else "[settings]\nvalue = 1\n"
+    document = parse(source)
+    settings = document["settings"]
+    assert isinstance(settings, (Table, InlineTable))
+    with pytest.raises(ConvertError):
+        settings.setdefault("missing")
+    assert api.dumps(document) == source
