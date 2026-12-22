@@ -666,6 +666,92 @@ x = [
     )
 
 
+@pytest.mark.parametrize(
+    "content, expected",
+    [
+        (
+            "x = [\n    1, 2,  # one\n    3, 4,  # two\n]\n",
+            "x = [\n    1, 2,  # one\n    3, 4,  # two\n    5,\n]\n",
+        ),
+        (
+            "x = [\n    1, 2,  # one\n    3, 4  # two\n]\n",
+            "x = [\n    1, 2,  # one\n    3, 4,  # two\n    5\n]\n",
+        ),
+        (
+            "x = [\n  1, 2,  # one\n  3, 4,  # two\n]\n",
+            "x = [\n  1, 2,  # one\n  3, 4,  # two\n  5,\n]\n",
+        ),
+        ("x = [1, 2,  # one\n]\n", "x = [1, 2,  # one\n    5,\n]\n"),
+        (
+            "x = [\r\n    1, 2,  # one\r\n]\r\n",
+            "x = [\r\n    1, 2,  # one\r\n    5,\r\n]\r\n",
+        ),
+        (
+            "x = [\n  0,\n    1, 2,  # one\n]\n",
+            "x = [\n  0,\n    1, 2,  # one\n    5,\n]\n",
+        ),
+        ("x = [\n\n    1, 2,  # one\n]\n", "x = [\n\n    1, 2,  # one\n    5,\n]\n"),
+        ("x = [\n\t1, 2,  # one\n]\n", "x = [\n\t1, 2,  # one\n\t5,\n]\n"),
+        ("x = [\n  1,2 # c\n]\n", "x = [\n  1,2, # c\n  5\n]\n"),
+        (
+            "x = [\n      1 # one\n     ,2  # two\n    ]\n",
+            "x = [\n      1 # one\n     ,2  # two\n     ,5\n    ]\n",
+        ),
+    ],
+)
+def test_append_after_trailing_comment_on_shared_line(
+    content: str, expected: str
+) -> None:
+    doc = parse(content)
+    doc["x"].append(5)
+
+    assert doc.as_string() == expected
+    assert parse(doc.as_string())["x"] == [*parse(content)["x"], 5]
+
+
+def test_append_after_add_line_with_comment() -> None:
+    a = api.array()
+    a.add_line(1, 2, comment="one")
+    a.append(3)
+
+    assert a.as_string() == "[\n    1, 2, # one\n    3]"
+    assert parse(f"x = {a.as_string()}")["x"] == [1, 2, 3]
+
+
+def test_append_after_add_line_with_comment_without_newline() -> None:
+    a = api.array()
+    a.add_line(1, 2, comment="one", newline=False)
+    a.append(3)
+
+    assert a.as_string() == "[    1, 2, # one\n    3]"
+    assert parse(f"x = {a.as_string()}")["x"] == [1, 2, 3]
+
+
+def test_append_after_add_line_with_comment_without_indent() -> None:
+    a = api.array()
+    a.add_line(1, comment="c", indent="", newline=False)
+    a.append(3)
+
+    assert a.as_string() == "[1, # c\n    3]"
+    assert parse(f"x = {a.as_string()}")["x"] == [1, 3]
+
+
+def test_append_comment_after_trailing_comment() -> None:
+    a = api.array()
+    a.add_line(1, 2, comment="one")
+    a.append(api.comment("x"))
+
+    assert a.as_string() == "[\n    1, 2, # one\n    # x\n\n]"
+    assert parse(f"x = {a.as_string()}")["x"] == [1, 2]
+
+
+def test_append_whitespace_after_trailing_comment() -> None:
+    doc = parse("x = [\n    1, 2,  # one\n]\n")
+    doc["x"].append(api.ws(" "))
+
+    assert parse(doc.as_string())["x"] == [1, 2]
+
+
 def test_append_dict_to_array() -> None:
     doc = parse("x = []")
     doc["x"].append({"name": "John Doe", "email": "john@doe.com"})

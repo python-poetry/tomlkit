@@ -1860,6 +1860,19 @@ class Array(Item, _CustomList):  # type: ignore[type-arg]
             last_item = self._value[idx - 1]
             if indent is None:
                 indent = last_item.indent
+                if (
+                    last_item.comment is not None
+                    and not isinstance(it, Whitespace)
+                    and (indent is None or "\n" not in indent.s)
+                ):
+                    # The comment runs to the end of the line, so start the new
+                    # item on the next line, indented like the comment's line.
+                    indent = Whitespace("\n    ")
+                    for group in reversed(self._value[:idx]):
+                        if group.indent is not None and "\n" in group.indent.s:
+                            line = re.findall(r"\r?\n[ \t]*", group.indent.s)[-1]
+                            indent = Whitespace(line)
+                            break
             if not isinstance(last_item.value, Null) and "\n" in default_indent:
                 # Copy the comma from the last item if 1) it contains a value and
                 # 2) the array is multiline
