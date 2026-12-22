@@ -1857,6 +1857,13 @@ class Array(Item, _CustomList):  # type: ignore[type-arg]
             # Prefer to copy the indentation from the item after
             indent = self._value[idx].indent
         if idx > 0:
+            prev = self._value[idx - 1]
+            # After a comment, the leading comma and the space after it can
+            # form separate groups. Insert before both and copy the full prefix.
+            if prev.is_whitespace() and prev.indent and "," in prev.indent.s:
+                indent = Whitespace(prev.indent.s + (indent.s if indent else ""))
+                idx -= 1
+        if idx > 0:
             last_item = self._value[idx - 1]
             if indent is None:
                 indent = last_item.indent
