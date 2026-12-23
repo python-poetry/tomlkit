@@ -651,6 +651,18 @@ def test_append_after_standalone_array_comment(content: str, expected: str) -> N
     assert parse(rendered)["a"] == [1, 2]
 
 
+@pytest.mark.parametrize(
+    "content",
+    ["a = [1\n# end\n]\n", "a = [1\n]\n", "a = [1 # one\n]\n"],
+)
+def test_append_value_after_appended_comment(content: str) -> None:
+    doc = parse(content)
+    doc["a"].append(api.comment("new"))
+    doc["a"].append(2)
+
+    assert parse(api.dumps(doc))["a"] == [1, 2]
+
+
 def test_append_to_multiline_array_with_comment() -> None:
     doc = parse(
         """\

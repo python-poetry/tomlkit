@@ -1878,7 +1878,7 @@ class Array(Item, _CustomList):  # type: ignore[type-arg]
                 if (
                     (
                         previous.value is not None
-                        and not isinstance(previous.value, Null)
+                        and not isinstance(previous.value, (Comment, Null))
                     )
                     or previous.comma is not None
                     or (previous.indent is not None and "," in previous.indent.s)
