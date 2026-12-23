@@ -635,7 +635,8 @@ x = [
     "content, expected",
     [
         ("a = [1\n# end\n]\n", "a = [1,\n# end\n2\n]\n"),
-        ("a = [1,\n# end\n]\n", "a = [1,\n# end\n2,\n]\n"),
+        ("a = [1,\n# end\n]\n", "a = [1,\n# end\n2\n]\n"),
+        ("a = [1 # one\n,\n# two\n]\n", "a = [1 # one\n,\n# two\n2\n]\n"),
         (
             "a = [1 # one\n, # separator\n# end\n]\n",
             "a = [1 # one\n, # separator\n# end\n2\n]\n",
@@ -651,13 +652,30 @@ def test_append_after_standalone_array_comment(content: str, expected: str) -> N
     assert parse(rendered)["a"] == [1, 2]
 
 
+def test_insert_after_separator_on_its_own_line() -> None:
+    doc = parse("a = [1 # one\n,\n# two\n2]\n")
+    doc["a"].insert(1, 99)
+
+    rendered = api.dumps(doc)
+    assert rendered == "a = [1 # one\n,\n# two\n99,\n2]\n"
+    assert parse(rendered)["a"] == [1, 99, 2]
+
+
 @pytest.mark.parametrize(
     "content",
-    ["a = [1\n# end\n]\n", "a = [1\n]\n", "a = [1 # one\n]\n"],
+    [
+        "a = [1\n# end\n]\n",
+        "a = [1,\n# end\n]\n",
+        "a = [1\n# end\n,]\n",
+        "a = [1\n]\n",
+        "a = [1 # one\n]\n",
+    ],
 )
 def test_append_value_after_appended_comment(content: str) -> None:
     doc = parse(content)
     doc["a"].append(api.comment("new"))
+    assert parse(api.dumps(doc))["a"] == [1]
+
     doc["a"].append(2)
 
     assert parse(api.dumps(doc))["a"] == [1, 2]

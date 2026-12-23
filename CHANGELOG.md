@@ -14,7 +14,7 @@
 - Fix deleting one of several nested dotted keys inside an inline table writing invalid TOML: deleting `c` from `x = {a.b.c = 1, a.b.d = 2}` gave `x = {a.b = {}, a.b.d = 2}`, which defines `a.b` twice. The emptied part is now removed from the document, as it already was for a single-level dotted key. ([#732](https://github.com/python-poetry/tomlkit/pull/732))
 - Fix the whitespace after a local date, or a datetime written with a space separator, being dropped when the value is inside an array or inline table: `a = [ 2020-01-01 ]` was written back as `a = [ 2020-01-01]`, and a comment after the value ended up against it. ([#737](https://github.com/python-poetry/tomlkit/issues/737))
 - Fix a value appended to an array being written inside a comment when the array's last value shares its line with another value and is followed by a comment, as after `add_line(1, 2, comment="one")`. `append()`, `extend()` and `insert()` at the end wrote `1, 2, # one 3`, so the new value was lost when the document was read back, or the output was not valid TOML. The new value now starts on the next line, indented like the line before it, and so does a comment appended there.
-- Fix appending to an array whose last line is a comment: `a = [1\n# end\n]` became invalid TOML, with no comma after `1`, and an existing trailing comma was not carried over to the new value. ([#671](https://github.com/python-poetry/tomlkit/pull/671))
+- Fix appending to an array whose last line is a comment: `a = [1\n# end\n]` became invalid TOML, with no comma after `1`. ([#671](https://github.com/python-poetry/tomlkit/pull/671))
 
 ## [0.15.3] - 2026-11-24
 
