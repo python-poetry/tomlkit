@@ -2,6 +2,52 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Speed up parsing of comments: the comment text is scanned in one pass up to the line break or the first invalid control character, instead of one character at a time. ([#723](https://github.com/python-poetry/tomlkit/pull/723))
+
+### Fixed
+
+- `item()` and `dumps()` now write the underlying characters of a `str` subclass instead of calling its `__str__` method, so `str`-based `Enum` members and custom string wrappers round-trip again instead of being serialized as e.g. `"Color.RED"` or producing invalid TOML. This was a regression from the single-pass escaping added in 0.15.3. ([#725](https://github.com/python-poetry/tomlkit/issues/725))
+- The parser now rejects numbers with non-ASCII digits, such as `1٠` or `1０`. Previously `int()` and `float()` converted them, so an invalid document parsed to a wrong value. ([#728](https://github.com/python-poetry/tomlkit/pull/728))
+- Fix a key added to a parsed inline table with a single entry (or none) being written after a bare `,`: setting `c` on `a = {b = 1}` gave `a = {b = 1,c = 2}`. It now gives `a = {b = 1, c = 2}`, as it already did for tables with two or more entries. A dict appended to an array is written the same way.
+- Fix deleting one of several nested dotted keys inside an inline table writing invalid TOML: deleting `c` from `x = {a.b.c = 1, a.b.d = 2}` gave `x = {a.b = {}, a.b.d = 2}`, which defines `a.b` twice. The emptied part is now removed from the document, as it already was for a single-level dotted key. ([#732](https://github.com/python-poetry/tomlkit/pull/732))
+- Fix the whitespace after a local date, or a datetime written with a space separator, being dropped when the value is inside an array or inline table: `a = [ 2020-01-01 ]` was written back as `a = [ 2020-01-01]`, and a comment after the value ended up against it. ([#737](https://github.com/python-poetry/tomlkit/issues/737))
+- Fix a value appended to an array being written inside a comment when the array's last value shares its line with another value and is followed by a comment, as after `add_line(1, 2, comment="one")`. `append()`, `extend()` and `insert()` at the end wrote `1, 2, # one 3`, so the new value was lost when the document was read back, or the output was not valid TOML. The new value now starts on the next line, indented like the line before it, and so does a comment appended there.
+
+## [0.15.3] - 2026-11-24
+
+### Changed
+
+- Speed up looking up and replacing keys in tables: string lookups no longer build a temporary key, and replacing an existing value no longer scans every key in the table, which made updating many keys of a large table quadratic. ([#704](https://github.com/python-poetry/tomlkit/pull/704))
+- Speed up repeated array appends by keeping existing indexes instead of rebuilding them. ([#666](https://github.com/python-poetry/tomlkit/pull/666))
+- Speed up creating string values and keys, e.g. when building a document from Python data and dumping it: strings are escaped in one pass instead of per character, and the escape and bare-key character sets are built once. ([#709](https://github.com/python-poetry/tomlkit/pull/709))
+- `comment()`, `Item.comment()` and `Array.add_line(..., comment=...)` now raise `ValueError` for control characters that TOML forbids in comments (anything but tab, plus `DEL`), including a bare carriage return; `comment()` still accepts LF and CRLF line breaks. Previously such comments were written out and produced a document that could not be parsed back. ([#705](https://github.com/python-poetry/tomlkit/pull/705))
+- `date()` now raises `ValueError` when given a datetime string such as `"1979-05-13T12:34:56"` instead of returning a datetime. ([#673](https://github.com/python-poetry/tomlkit/pull/673))
+- `Array.sort()` now reorders the serialized values too, keeping the array's formatting and comments in place; previously `list.sort()` only reordered the Python list, so `dumps()` still wrote the old order. ([#644](https://github.com/python-poetry/tomlkit/pull/644))
+
+### Fixed
+
+- `dumps(..., sort_keys=True)` now sorts the keys of a parsed document recursively, matching the behavior on a plain `dict`; previously only the top-level keys were sorted while nested tables, inline tables, arrays of tables and inline tables inside an array kept their original order. ([#614](https://github.com/python-poetry/tomlkit/issues/614))
+- Allow `Table.setdefault()` and `InlineTable.setdefault()` to retrieve existing values without supplying a default, matching document and mapping behavior. ([#710](https://github.com/python-poetry/tomlkit/pull/710))
+- Fix `item()` and `dumps()` writing a `datetime` whose UTC offset is not a whole number of minutes (e.g. the historical LMT offsets `zoneinfo` gives, such as `-00:44:30`) as invalid TOML like `1900-01-01T12:00:00Z:30`, which no parser accepts. Such a value is now written as the same instant in UTC; this also covers `DateTime.replace()` and `astimezone()`. ([#701](https://github.com/python-poetry/tomlkit/pull/701))
+- Allow `DateTime.astimezone()` to use the local timezone when no timezone argument is supplied, matching `datetime.datetime`. ([#651](https://github.com/python-poetry/tomlkit/pull/651))
+- Arithmetic and `replace()` results for `Integer`, `Float`, `String`, `DateTime`, `Date` and `Time` no longer share the original item's `Trivia`, so changing the result's comment or indentation no longer rewrites the item still stored in the document. ([#683](https://github.com/python-poetry/tomlkit/pull/683))
+- Fix `round()` on a `Float` without `ndigits` returning a `Float` (e.g. `2.0`) instead of an `Integer`, matching `round()` on a plain `float`. ([#695](https://github.com/python-poetry/tomlkit/pull/695))
+- Fix a regression in 0.15.1 where `string(..., multiline=True, escape=False)` added an extra newline to a value starting with a newline, making it impossible to write such a raw string verbatim; with `escape=False` the value is now used as given again. ([#655](https://github.com/python-poetry/tomlkit/issues/655))
+- Preserve single-line literal quotes when replacing a table field with a plain string, falling back to basic quoting when the value requires escaping. ([#325](https://github.com/python-poetry/tomlkit/issues/325))
+- Fix invalid output after deleting the last key under a dotted key inside an inline table; the emptied table now renders as `b = {}`. ([#664](https://github.com/python-poetry/tomlkit/pull/664))
+- Fix valid TOML being rejected as a duplicate when an out-of-order table header extends a table built from several dotted keys, e.g. `[a]` with `b.c = 1` and `b.d = 2`, then `[a.b.e]` after another table. ([#632](https://github.com/python-poetry/tomlkit/issues/632))
+- Fix an `AttributeError` when a table is defined out of order under an indented header nested four or more levels deep, e.g. ` [a.b.c.d]` then `[a.b.c]`. ([#663](https://github.com/python-poetry/tomlkit/pull/663))
+- Fix an out-of-order table being moved when it is separated from its sibling by an array of tables (e.g. `[tool.poetry]`, `[[plugins]]`, `[tool.other]`), so the document no longer round-trips unchanged. ([#702](https://github.com/python-poetry/tomlkit/pull/702))
+- Fix `update()` on an out-of-order table dropping sibling keys stored in its other fragments when one of the updated keys appears in a later fragment. ([#675](https://github.com/python-poetry/tomlkit/issues/675))
+- Fix deleting, popping or replacing a key that was newly added to an out-of-order table. ([#699](https://github.com/python-poetry/tomlkit/pull/699))
+- Fix `TOMLDocument.value` and comparisons keeping only the last fragment of an array of tables split by other tables; all entries are now included, matching `unwrap()`. ([#697](https://github.com/python-poetry/tomlkit/pull/697))
+- Fix assigning plain dicts to a slice of an array of tables (e.g. `doc["a"][:1] = [{"x": 4}]`) producing invalid output and leaving `unwrap()` and `json.dumps()` out of sync; an extended slice of the wrong length now raises before changing the document. ([#631](https://github.com/python-poetry/tomlkit/pull/631))
+- Assigning a value that is not a table to an item or slice of an array of tables now raises `ValueError` before changing the document. ([#712](https://github.com/python-poetry/tomlkit/pull/712))
+- Fix a `RecursionError` when parsing a dotted key at the maximum nesting depth followed by another key under the same prefix; `Container`, `Table` and `InlineTable` now implement `__deepcopy__`, and errors while assembling tables are reported as `ParseError`. ([#714](https://github.com/python-poetry/tomlkit/issues/714))
+- Custom encoders registered with `register_encoder()` now receive only the `_parent` and `_sort_keys` keyword arguments they declare (or both when they accept `**kwargs`); previously an encoder declaring `_parent` but not `_sort_keys` failed with `TypeError`, and one declaring only `_sort_keys` never received it. ([#698](https://github.com/python-poetry/tomlkit/pull/698))
+
 ## [0.15.2] - 2026-10-16
 
 ### Changed
@@ -533,7 +579,8 @@
 - Fixed handling of super tables with different sections.
 - Fixed raw strings escaping.
 
-[unreleased]: https://github.com/python-poetry/tomlkit/compare/0.15.2...master
+[unreleased]: https://github.com/python-poetry/tomlkit/compare/0.15.3...master
+[0.15.3]: https://github.com/python-poetry/tomlkit/releases/tag/0.15.3
 [0.15.2]: https://github.com/python-poetry/tomlkit/releases/tag/0.15.2
 [0.15.1]: https://github.com/python-poetry/tomlkit/releases/tag/0.15.1
 [0.15.0]: https://github.com/python-poetry/tomlkit/releases/tag/0.15.0

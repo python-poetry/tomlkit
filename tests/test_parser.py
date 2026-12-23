@@ -7,6 +7,7 @@ from tomlkit import dumps
 from tomlkit import parse
 from tomlkit.exceptions import EmptyTableNameError
 from tomlkit.exceptions import InternalParserError
+from tomlkit.exceptions import InvalidControlChar
 from tomlkit.exceptions import InvalidNumberError
 from tomlkit.exceptions import InvalidUnicodeValueError
 from tomlkit.exceptions import ParseError
@@ -170,6 +171,28 @@ def test_multiline_string_still_rejects_control_chars() -> None:
             Parser(content).parse()
 
 
+def test_comment_body_round_trips() -> None:
+    # The comment body is consumed by a bulk scan that stops at the line
+    # break or at an invalid control char. Comments with tabs, quotes and
+    # non-ASCII text must round-trip byte-for-byte, with LF and CRLF endings.
+    for comment in ("# plain", "#\ttab\tand # hash", "# é 中 😀 '\"", "#"):
+        for newline in ("\n", "\r\n", ""):
+            content = f"a = 1 {comment}{newline}{comment}{newline}"
+            assert Parser(content).parse().as_string() == content
+
+
+def test_comment_still_rejects_control_chars() -> None:
+    # The bulk scan must stop at the control chars that are invalid in a
+    # comment, so they are still rejected at their own position.
+    for bad in ("\x00", "\x0c", "\x1f", "\x7f"):
+        content = f"a = 1\n# ok{bad}bad\n"
+        with pytest.raises(InvalidControlChar) as e:
+            Parser(content).parse()
+
+        assert e.value.line == 2
+        assert e.value.col == 4
+
+
 @pytest.mark.parametrize(
     "content",
     [
@@ -328,3 +351,48 @@ def test_parser_preserves_valid_numeric_literals(raw: str, expected: float) -> N
     else:
         assert value == expected
     assert dumps(document) == content
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "1\u0660",
+        "0x1\u0660",
+        "1.\u0660",
+        "1e\u0661",
+        "1\uff10",
+        "1_\u0660",
+    ],
+)
+def test_parser_rejects_non_ascii_digits_in_numbers(value: str) -> None:
+    with pytest.raises(ParseError):
+        parse(f"x = {value}\n")
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "a=1\x0b\n",
+        "a=1.5\x0c\n",
+        "a=0x1\x0b\n",
+        "a=0b1\x0b\n",
+        "a=0o7\x0c\n",
+        "a=+1\x0b\n",
+        "a=-1.5\x0c\n",
+        "a=1\x85\n",
+        "a=1\xa0\n",
+        "a=1\u2028",
+        "a=1\u2029",
+        "a=1\x0b\nb=2\n",
+        "a=[1\x0b]\n",
+        "a={b=1\x0c}\n",
+    ],
+)
+def test_parser_rejects_non_toml_whitespace_after_numbers(doc: str) -> None:
+    with pytest.raises(ParseError):
+        parse(doc)
+
+
+def test_parser_accepts_toml_whitespace_after_numbers() -> None:
+    assert parse("a=1 \t\r\n").unwrap() == {"a": 1}
+    assert parse("a=[ 1\t ]\n").unwrap() == {"a": [1]}
