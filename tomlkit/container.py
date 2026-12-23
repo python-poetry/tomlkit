@@ -700,7 +700,13 @@ class Container(_CustomDict):  # type: ignore[type-arg]
 
         return s
 
-    def _render_table(self, key: Key, table: Table, prefix: str | None = None) -> str:
+    def _render_table(
+        self,
+        key: Key,
+        table: Table,
+        prefix: str | None = None,
+        dotted_prefix: str | None = None,
+    ) -> str:
         cur = ""
 
         if table.display_name is not None:
@@ -710,6 +716,15 @@ class Container(_CustomDict):  # type: ignore[type-arg]
 
             if prefix is not None:
                 _key = prefix + "." + _key
+
+        # Under [t], the assignment a.b = 1 is relative to the table,
+        # while a child header [t.a.c] needs the full path.
+        if not key.is_dotted():
+            dotted_prefix = None
+        elif dotted_prefix is None:
+            dotted_prefix = key.as_string()
+        else:
+            dotted_prefix += "." + key.as_string()
 
         header_emitted = _emits_header(key, table)
         if header_emitted:
@@ -749,14 +764,9 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                 ):
                     cur += "\n"
                 assert k is not None
-                if v.is_super_table():
-                    if k.is_dotted() and not key.is_dotted():
-                        # Dotted key inside table
-                        cur += self._render_table(k, v)
-                    else:
-                        cur += self._render_table(k, v, prefix=_key)
-                else:
-                    cur += self._render_table(k, v, prefix=_key)
+                cur += self._render_table(
+                    k, v, prefix=_key, dotted_prefix=dotted_prefix
+                )
             elif isinstance(v, AoT):
                 if (
                     cur.strip(" ")
@@ -767,9 +777,7 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                 assert k is not None
                 cur += self._render_aot(k, v, prefix=_key)
             else:
-                cur += self._render_simple_item(
-                    k, v, prefix=_key if key.is_dotted() else None
-                )
+                cur += self._render_simple_item(k, v, prefix=dotted_prefix)
 
         return cur
 
@@ -807,14 +815,7 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                 continue
             elif isinstance(v, Table):
                 assert k is not None
-                if v.is_super_table():
-                    if k.is_dotted():
-                        # Dotted key inside table
-                        cur += self._render_table(k, v)
-                    else:
-                        cur += self._render_table(k, v, prefix=_key)
-                else:
-                    cur += self._render_table(k, v, prefix=_key)
+                cur += self._render_table(k, v, prefix=_key)
             elif isinstance(v, AoT):
                 assert k is not None
                 cur += self._render_aot(k, v, prefix=_key)

@@ -1895,6 +1895,46 @@ value = 5
     assert doc.as_string() == expected
 
 
+@pytest.mark.parametrize(
+    "child,expected",
+    [
+        ({}, "[t.a.c]\n"),
+        ({"x": 2}, "[t.a.c]\nx = 2\n"),
+        ({"d": {"x": 2}}, "[t.a.c.d]\nx = 2\n"),
+        ([{"x": 2}], "[[t.a.c]]\nx = 2\n"),
+    ],
+)
+def test_subtable_under_dotted_key_keeps_parent(child: Any, expected: str) -> None:
+    # https://github.com/python-poetry/tomlkit/issues/557
+    content = "[t]\na.b = 1\n"
+    doc = tomlkit.loads(content)
+    doc["t"]["a"]["c"] = child
+
+    rendered = tomlkit.dumps(doc)
+    assert rendered == content + "\n" + expected
+    assert tomlkit.loads(rendered).unwrap() == doc.unwrap()
+
+
+def test_subtable_under_nested_dotted_key_keeps_parent() -> None:
+    content = '[t."a.b"]\nx.y.z = 1 # keep\n'
+    doc = parse(content)
+    doc["t"]["a.b"]["x"]["y"]["child"] = {"value": 2}
+
+    rendered = doc.as_string()
+    assert rendered == content + '\n[t."a.b".x.y.child]\nvalue = 2\n'
+    assert parse(rendered).unwrap() == doc.unwrap()
+
+
+def test_subtable_under_dotted_key_in_array_of_tables_keeps_parent() -> None:
+    content = "[[t]]\na.b = 1\n"
+    doc = parse(content)
+    doc["t"][0]["a"]["c"] = {}
+
+    rendered = doc.as_string()
+    assert rendered == content + "\n[t.a.c]\n"
+    assert parse(rendered).unwrap() == doc.unwrap()
+
+
 def test_scalar_is_not_captured_by_table_rendered_from_dotted_key() -> None:
     # https://github.com/python-poetry/tomlkit/issues/543
     # A dotted-key super table renders inline (`a.b = 1`) until a child that
