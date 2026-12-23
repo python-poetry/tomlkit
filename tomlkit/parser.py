@@ -201,7 +201,8 @@ class Parser:
             self.mark()
 
         if not self.end():
-            body._mark_next_table_comments()
+            # a blank line at the top of the file sets nothing apart
+            body._mark_next_table_comments(start=1)
 
         while not self.end():
             key, value = self._parse_table()

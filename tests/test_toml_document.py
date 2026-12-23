@@ -2177,3 +2177,10 @@ def test_add_table_to_super_table_keeps_comment_of_next_table() -> None:
         doc.as_string()
         == "[tool.a]\nx = 1\n\n[tool.b]\nz = 1\n\n# build\n[build]\ny = 1\n"
     )
+
+
+def test_add_key_below_comment_at_top_of_file() -> None:
+    doc = parse("\n# license\n\n# lamps\n[lamp]\nx = 1\n")
+    doc["k"] = 1
+
+    assert doc.as_string() == "\n# license\nk = 1\n\n# lamps\n[lamp]\nx = 1\n"

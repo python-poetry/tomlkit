@@ -296,10 +296,10 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             last_index = i
         return last_index + 1
 
-    def _mark_next_table_comments(self) -> None:
+    def _mark_next_table_comments(self, start: int = 0) -> None:
         """Mark the trailing comments that a blank line sets apart."""
         trailing = []
-        for _, item in reversed(self._body):
+        for _, item in reversed(self._body[start:]):
             if not isinstance(item, (Comment, Whitespace)):
                 break
             trailing.append(item)
