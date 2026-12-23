@@ -48,6 +48,7 @@ def _emits_header(key: Key, table: Table) -> bool:
         or (
             any(
                 not isinstance(v, (Table, AoT, Whitespace, Null))
+                and not (isinstance(v, Comment) and v._leads_table)
                 for _, v in table.value.body
             )
             and not key.is_dotted()
@@ -275,6 +276,9 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             if isinstance(v, Whitespace) and not v.is_fixed():
                 continue
 
+            if isinstance(v, Comment) and v._leads_table:
+                continue
+
             if isinstance(v, (Table, AoT)) and k is not None and not k.is_dotted():
                 break
 
@@ -291,6 +295,45 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                 break
             last_index = i
         return last_index + 1
+
+    def _mark_next_table_comments(self) -> None:
+        """Mark the trailing comments that a blank line sets apart."""
+        trailing = []
+        for _, item in reversed(self._body):
+            if not isinstance(item, (Comment, Whitespace)):
+                break
+            trailing.append(item)
+
+        set_apart = False
+        for item in reversed(trailing):
+            if isinstance(item, Whitespace):
+                set_apart = True
+            elif isinstance(item, Comment):
+                item._leads_table = set_apart
+
+    def _pop_next_table_comments(self) -> list[tuple[Key | None, Item]]:
+        """Take the marked comments, and the blank line above them, off the end."""
+        start = None
+        for i in range(len(self._body) - 1, -1, -1):
+            item = self._body[i][1]
+            if isinstance(item, Comment) and item._leads_table:
+                start = i
+            elif not isinstance(item, Whitespace):
+                break
+
+        if start is None:
+            last = self._body[-1][1] if self._body else None
+            if isinstance(last, AoT) and last.body:
+                last = last.body[-1]
+            return (
+                last.value._pop_next_table_comments() if isinstance(last, Table) else []
+            )
+
+        if start and isinstance(self._body[start - 1][1], Whitespace):
+            start -= 1
+        popped = self._body[start:]
+        del self._body[start:]
+        return popped
 
     def _renders_table_header(self, table: Table) -> bool:
         for k, v in table.value.body:
@@ -535,7 +578,9 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                 ):
                     previous_item.trivia.trail += "\n"
 
+        comments = [] if self._parsed else self._pop_next_table_comments()
         self._raw_append(key, item)
+        self._body += comments
         if validate and key is not None:
             self._validate_out_of_order_table(key)
         return self

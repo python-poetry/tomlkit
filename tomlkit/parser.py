@@ -200,6 +200,9 @@ class Parser:
 
             self.mark()
 
+        if not self.end():
+            body._mark_next_table_comments()
+
         while not self.end():
             key, value = self._parse_table()
             if isinstance(value, Table) and value.is_aot_element():
@@ -1144,6 +1147,7 @@ class Parser:
                         raise self.parse_error(ParseError, str(e)) from e
             else:
                 if self._current == "[":
+                    values._mark_next_table_comments()
                     _, key_next = self._peek_table()
 
                     if self._is_child(full_key, key_next):

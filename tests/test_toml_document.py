@@ -2098,3 +2098,82 @@ def test_emptied_aot_before_out_of_order_super_table_round_trips(
 
     out = doc.as_string()
     assert parse(out).unwrap() == doc.unwrap()
+
+
+def test_add_to_table_keeps_comments_of_next_table() -> None:
+    doc = parse(
+        """[table]
+material = "wood"
+
+# [chair]
+# material = "metal"
+
+# this table describes lamps
+[lamp]
+type = "rgb"
+"""
+    )
+    doc["table"]["extendable"] = True
+    doc["table"]["size"] = {"width": 1}
+
+    assert (
+        doc.as_string()
+        == """[table]
+material = "wood"
+extendable = true
+
+[table.size]
+width = 1
+
+# [chair]
+# material = "metal"
+
+# this table describes lamps
+[lamp]
+type = "rgb"
+"""
+    )
+
+
+def test_add_sub_tables_to_aot_element_keeps_comment_of_next_element() -> None:
+    doc = parse(
+        """## POST
+[[routes]]
+method = "POST"
+
+## GET
+[[routes]]
+method = "GET"
+"""
+    )
+    doc["routes"][0]["rate_limit"] = {"enabled": True}
+    doc = parse(doc.as_string())
+    doc["routes"][0]["cache"] = {"enabled": False}
+
+    assert (
+        doc.as_string()
+        == """## POST
+[[routes]]
+method = "POST"
+
+[routes.rate_limit]
+enabled = true
+
+[routes.cache]
+enabled = false
+
+## GET
+[[routes]]
+method = "GET"
+"""
+    )
+
+
+def test_add_table_to_super_table_keeps_comment_of_next_table() -> None:
+    doc = parse("[tool.a]\nx = 1\n\n# build\n[build]\ny = 1\n")
+    doc["tool"]["b"] = {"z": 1}
+
+    assert (
+        doc.as_string()
+        == "[tool.a]\nx = 1\n\n[tool.b]\nz = 1\n\n# build\n[build]\ny = 1\n"
+    )
