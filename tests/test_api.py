@@ -192,6 +192,30 @@ def test_parsed_document_can_be_dumped_with_sorted_keys() -> None:
     assert dumps(doc, sort_keys=True) == 'aaa = "foo"\nzzz = 1\n'
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("[t]\nz=2\na=1", "[t]\na=1\nz=2\n"),
+        ("[[t]]\nz=2\na=1 # note", "[[t]]\na=1 # note\nz=2\n"),
+        ("[t]\r\nz=2\r\na=1  ", "[t]\r\na=1  \r\nz=2\r\n"),
+        (
+            "[[t]]\n[t.z]\nx=2\n[t.a]\ny=1 # note",
+            "[[t]]\n[t.a]\ny=1 # note\n[t.z]\nx=2\n",
+        ),
+        (
+            "[[t]]\n[t.z]\nx=2\n[t.a]\n# note",
+            "[[t]]\n[t.a]\n# note\n[t.z]\nx=2\n",
+        ),
+    ],
+)
+def test_sorted_keys_separate_moved_final_line(source: str, expected: str) -> None:
+    doc = loads(source)
+    result = dumps(doc, sort_keys=True)
+    assert result == expected
+    assert loads(result).unwrap() == doc.unwrap()
+    assert dumps(doc) == source
+
+
 def test_dumps_with_sorted_keys_recurses_into_a_parsed_document() -> None:
     # sort_keys used to sort only the top level of a parsed document, leaving
     # nested tables, inline tables and arrays of tables in their original

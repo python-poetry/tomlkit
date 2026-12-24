@@ -167,7 +167,17 @@ def _sort_container_body(container: Container, inline: bool = False) -> None:
             new_body.extend(entries)
         new_body.extend(pending)
 
+        old_last = container._previous_item()
         container._body[:] = new_body
+        new_last = container._previous_item()
+
+        # A comment at the end of a file needs a newline if another key follows.
+        if old_last is not None and new_last is not None and old_last is not new_last:
+            end = _last_rendered_item(old_last)
+            if not isinstance(end, Whitespace) and "\n" not in end.trivia.trail:
+                newline = "\r\n" if new_last.trivia.trail.endswith("\r\n") else "\n"
+                end.trivia.trail += newline
+
         container._map = {}
         for index, (key, _value) in enumerate(new_body):
             if key is not None:
@@ -175,6 +185,16 @@ def _sort_container_body(container: Container, inline: bool = False) -> None:
 
     for _key, value in container._body:
         _sort_item_keys(value)
+
+
+def _last_rendered_item(value: Item) -> Item:
+    if isinstance(value, AoT) and value:
+        value = value[-1]
+    if isinstance(value, Table):
+        child = value.value._previous_item()
+        if child is not None:
+            return _last_rendered_item(child)
+    return value
 
 
 def _sort_item_keys(value: Item) -> None:
@@ -1840,6 +1860,19 @@ class Array(Item, _CustomList):  # type: ignore[type-arg]
             last_item = self._value[idx - 1]
             if indent is None:
                 indent = last_item.indent
+                if (
+                    last_item.comment is not None
+                    and not isinstance(it, Whitespace)
+                    and (indent is None or "\n" not in indent.s)
+                ):
+                    # The comment runs to the end of the line, so start the new
+                    # item on the next line, indented like the comment's line.
+                    indent = Whitespace("\n    ")
+                    for group in reversed(self._value[:idx]):
+                        if group.indent is not None and "\n" in group.indent.s:
+                            line = re.findall(r"\r?\n[ \t]*", group.indent.s)[-1]
+                            indent = Whitespace(line)
+                            break
             if not isinstance(last_item.value, Null) and "\n" in default_indent:
                 # Copy the comma from the last item if 1) it contains a value and
                 # 2) the array is multiline
@@ -2387,12 +2420,22 @@ class InlineTable(AbstractTable):
                 and i < last_item_idx
             ):
                 buf += ","
-                if self._new:
+                if self._new or not self._space_follows(i):
                     buf += " "
 
         buf += "}"
 
         return buf
+
+    def _space_follows(self, i: int) -> bool:
+        """Whether the text rendered after body element ``i`` starts with
+        whitespace, so a separator comma placed before it needs no space."""
+        body = self._value.body
+        if i + 1 >= len(body):
+            return False
+        k, v = body[i + 1]
+        following = v.s if k is None and isinstance(v, Whitespace) else v.trivia.indent
+        return following[:1] in (" ", "\t")
 
     def _render_dotted(self, key: Key, table: Table) -> list[str]:
         """Render a table materialized from a dotted key as a list of
