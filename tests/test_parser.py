@@ -376,3 +376,32 @@ def test_parser_preserves_valid_numeric_literals(raw: str, expected: float) -> N
 def test_parser_rejects_non_ascii_digits_in_numbers(value: str) -> None:
     with pytest.raises(ParseError):
         parse(f"x = {value}\n")
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "a=1\x0b\n",
+        "a=1.5\x0c\n",
+        "a=0x1\x0b\n",
+        "a=0b1\x0b\n",
+        "a=0o7\x0c\n",
+        "a=+1\x0b\n",
+        "a=-1.5\x0c\n",
+        "a=1\x85\n",
+        "a=1\xa0\n",
+        "a=1\u2028",
+        "a=1\u2029",
+        "a=1\x0b\nb=2\n",
+        "a=[1\x0b]\n",
+        "a={b=1\x0c}\n",
+    ],
+)
+def test_parser_rejects_non_toml_whitespace_after_numbers(doc: str) -> None:
+    with pytest.raises(ParseError):
+        parse(doc)
+
+
+def test_parser_accepts_toml_whitespace_after_numbers() -> None:
+    assert parse("a=1 \t\r\n").unwrap() == {"a": 1}
+    assert parse("a=[ 1\t ]\n").unwrap() == {"a": [1]}

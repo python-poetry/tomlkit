@@ -666,10 +666,96 @@ x = [
     )
 
 
+@pytest.mark.parametrize(
+    "content, expected",
+    [
+        (
+            "x = [\n    1, 2,  # one\n    3, 4,  # two\n]\n",
+            "x = [\n    1, 2,  # one\n    3, 4,  # two\n    5,\n]\n",
+        ),
+        (
+            "x = [\n    1, 2,  # one\n    3, 4  # two\n]\n",
+            "x = [\n    1, 2,  # one\n    3, 4,  # two\n    5\n]\n",
+        ),
+        (
+            "x = [\n  1, 2,  # one\n  3, 4,  # two\n]\n",
+            "x = [\n  1, 2,  # one\n  3, 4,  # two\n  5,\n]\n",
+        ),
+        ("x = [1, 2,  # one\n]\n", "x = [1, 2,  # one\n    5,\n]\n"),
+        (
+            "x = [\r\n    1, 2,  # one\r\n]\r\n",
+            "x = [\r\n    1, 2,  # one\r\n    5,\r\n]\r\n",
+        ),
+        (
+            "x = [\n  0,\n    1, 2,  # one\n]\n",
+            "x = [\n  0,\n    1, 2,  # one\n    5,\n]\n",
+        ),
+        ("x = [\n\n    1, 2,  # one\n]\n", "x = [\n\n    1, 2,  # one\n    5,\n]\n"),
+        ("x = [\n\t1, 2,  # one\n]\n", "x = [\n\t1, 2,  # one\n\t5,\n]\n"),
+        ("x = [\n  1,2 # c\n]\n", "x = [\n  1,2, # c\n  5\n]\n"),
+        (
+            "x = [\n      1 # one\n     ,2  # two\n    ]\n",
+            "x = [\n      1 # one\n     ,2  # two\n     ,5\n    ]\n",
+        ),
+    ],
+)
+def test_append_after_trailing_comment_on_shared_line(
+    content: str, expected: str
+) -> None:
+    doc = parse(content)
+    doc["x"].append(5)
+
+    assert doc.as_string() == expected
+    assert parse(doc.as_string())["x"] == [*parse(content)["x"], 5]
+
+
+def test_append_after_add_line_with_comment() -> None:
+    a = api.array()
+    a.add_line(1, 2, comment="one")
+    a.append(3)
+
+    assert a.as_string() == "[\n    1, 2, # one\n    3]"
+    assert parse(f"x = {a.as_string()}")["x"] == [1, 2, 3]
+
+
+def test_append_after_add_line_with_comment_without_newline() -> None:
+    a = api.array()
+    a.add_line(1, 2, comment="one", newline=False)
+    a.append(3)
+
+    assert a.as_string() == "[    1, 2, # one\n    3]"
+    assert parse(f"x = {a.as_string()}")["x"] == [1, 2, 3]
+
+
+def test_append_after_add_line_with_comment_without_indent() -> None:
+    a = api.array()
+    a.add_line(1, comment="c", indent="", newline=False)
+    a.append(3)
+
+    assert a.as_string() == "[1, # c\n    3]"
+    assert parse(f"x = {a.as_string()}")["x"] == [1, 3]
+
+
+def test_append_comment_after_trailing_comment() -> None:
+    a = api.array()
+    a.add_line(1, 2, comment="one")
+    a.append(api.comment("x"))
+
+    assert a.as_string() == "[\n    1, 2, # one\n    # x\n\n]"
+    assert parse(f"x = {a.as_string()}")["x"] == [1, 2]
+
+
+def test_append_whitespace_after_trailing_comment() -> None:
+    doc = parse("x = [\n    1, 2,  # one\n]\n")
+    doc["x"].append(api.ws(" "))
+
+    assert parse(doc.as_string())["x"] == [1, 2]
+
+
 def test_append_dict_to_array() -> None:
     doc = parse("x = []")
     doc["x"].append({"name": "John Doe", "email": "john@doe.com"})
-    expected = 'x = [{name = "John Doe",email = "john@doe.com"}]'
+    expected = 'x = [{name = "John Doe", email = "john@doe.com"}]'
     assert doc.as_string() == expected
     # Make sure the produced string is valid
     assert parse(doc.as_string()) == doc
@@ -1067,6 +1153,23 @@ def test_parse_datetime_followed_by_space() -> None:
     assert doc.as_string() == "dt = 2013-01-24 13:48:01.123456 "
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "a = [ 2020-01-01 ]",
+        "a = { b = 2020-01-01 }",
+        "a = [ 2020-01-01 , 1 ]",
+        "a = [ 2020-01-01 # c\n]",
+        "a = [ 2020-01-01 07:32:00 ]",
+        "a = { b = 2020-01-01 07:32:00 }",
+        "a = [ 2020-01-01 07:32:00 # c\n]",
+    ],
+)
+def test_parse_date_followed_by_space_in_container(content: str) -> None:
+    # issue #737
+    assert parse(content).as_string() == content
+
+
 def test_times_behave_like_times() -> None:
     i = item(time(12, 34, 56))
 
@@ -1417,6 +1520,32 @@ def test_appending_to_compact_inline_table_uses_spaced_separator() -> None:
 
     assert doc.as_string() == "a = {x = 1, y = 2, z = 3}\n"
     assert parse(doc.as_string()) == {"a": {"x": 1, "y": 2, "z": 3}}
+
+
+def test_adding_to_single_entry_inline_table_uses_spaced_separator() -> None:
+    # A table with a single entry has no separator to copy, so a key added
+    # after parsing must still get ", " rather than a bare "," ("b = 1,c = 2").
+    doc = parse("a = {b = 1}\n")
+    doc["a"]["c"] = 2
+    doc["a"]["d"] = {"e": 1}
+
+    assert doc.as_string() == "a = {b = 1, c = 2, d = {e = 1}}\n"
+    assert parse(doc.as_string()) == {"a": {"b": 1, "c": 2, "d": {"e": 1}}}
+
+
+def test_adding_to_empty_parsed_inline_table_uses_spaced_separator() -> None:
+    doc = parse("a = {}\n")
+    doc["a"]["x"] = 1
+    doc["a"]["y"] = 2
+
+    assert doc.as_string() == "a = {x = 1, y = 2}\n"
+
+
+def test_adding_to_padded_single_entry_inline_table_keeps_one_space() -> None:
+    doc = parse("a = { b = 1 }\n")
+    doc["a"]["c"] = 2
+
+    assert doc.as_string() == "a = { b = 1, c = 2}\n"
 
 
 def test_append_key_after_inline_table_trailing_comment() -> None:
