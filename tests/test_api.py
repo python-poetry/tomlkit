@@ -192,6 +192,93 @@ def test_parsed_document_can_be_dumped_with_sorted_keys() -> None:
     assert dumps(doc, sort_keys=True) == 'aaa = "foo"\nzzz = 1\n'
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("[t]\nz=2\na=1", "[t]\na=1\nz=2\n"),
+        ("[[t]]\nz=2\na=1 # note", "[[t]]\na=1 # note\nz=2\n"),
+        ("[t]\r\nz=2\r\na=1  ", "[t]\r\na=1  \r\nz=2\r\n"),
+        (
+            "[[t]]\n[t.z]\nx=2\n[t.a]\ny=1 # note",
+            "[[t]]\n[t.a]\ny=1 # note\n[t.z]\nx=2\n",
+        ),
+        (
+            "[[t]]\n[t.z]\nx=2\n[t.a]\n# note",
+            "[[t]]\n[t.a]\n# note\n[t.z]\nx=2\n",
+        ),
+    ],
+)
+def test_sorted_keys_separate_moved_final_line(source: str, expected: str) -> None:
+    doc = loads(source)
+    result = dumps(doc, sort_keys=True)
+    assert result == expected
+    assert loads(result).unwrap() == doc.unwrap()
+    assert dumps(doc) == source
+
+
+def test_dumps_with_sorted_keys_recurses_into_a_parsed_document() -> None:
+    # sort_keys used to sort only the top level of a parsed document, leaving
+    # nested tables, inline tables and arrays of tables in their original
+    # order (#614); the same option on a plain dict already sorted recursively.
+    doc = loads(
+        "[zeta]\nb = 2\na = 1\n\n"
+        "[alpha]\ninl = { z = 1, a = 2 }\n\n"
+        "[[items]]\nz = 1\na = 2\n"
+    )
+    original = dumps(doc)
+
+    assert dumps(doc, sort_keys=True) == (
+        "[[items]]\na = 2\nz = 1\n\n"
+        "[alpha]\ninl = { a = 2, z = 1 }\n\n"
+        "[zeta]\na = 1\nb = 2\n\n"
+    )
+    # A scalar keeps its place before a sub-table section it precedes, so the
+    # sorted output stays valid TOML rather than folding the key into the table.
+    nested = loads("[t]\nz = 1\n[t.sub]\nx = 1\n")
+    assert dumps(nested, sort_keys=True) == "[t]\nz = 1\n[t.sub]\nx = 1\n"
+
+    # Dumping with sorted keys must not mutate the document.
+    assert dumps(doc) == original
+
+
+def test_dumps_with_sorted_keys_sorts_inline_tables_inside_arrays() -> None:
+    # sort_keys must reach inline tables nested inside an ordinary array, not
+    # just tables, inline tables and arrays of tables, while keeping the
+    # array's element ORDER (a list is ordered data, not a key set). And
+    # reordering a tight inline table's keys must not leave a stray separator
+    # space on the new first key (#617 review).
+    doc = loads(
+        """\
+arr = [{z = 2, a = 1}, {y = 3, b = 4}]
+mix = [1, {n = 1, m = 2}, "s"]
+"""
+    )
+    original = dumps(doc)
+
+    assert dumps(doc, sort_keys=True) == (
+        """\
+arr = [{a = 1, z = 2}, {b = 4, y = 3}]
+mix = [1, {m = 2, n = 1}, "s"]
+"""
+    )
+    # A tight inline table keeps its compact spacing after sorting -- the
+    # reordered first key must not gain a leading separator space.
+    assert (
+        dumps(
+            loads("""\
+t = {z=2, a=1}
+"""),
+            sort_keys=True,
+        )
+        == """\
+t = {a=1, z=2}
+"""
+    )
+
+    # Sorting must not mutate the document.
+    assert dumps(doc) == original
+
+
 def test_dumps_weird_object() -> None:
     with pytest.raises(TypeError):
         dumps(object())  # type: ignore[arg-type]
@@ -245,6 +332,19 @@ def test_date() -> None:
         tomlkit.date("12:34:56")
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "1979-05-13T12:34:56",
+        "1979-05-13T12:34:56Z",
+        "1979-05-13T12:34:56+02:00",
+    ],
+)
+def test_date_rejects_datetime_strings(raw: str) -> None:
+    with pytest.raises(ValueError, match=r"date\(\) only accepts date strings"):
+        tomlkit.date(raw)
+
+
 def test_time() -> None:
     dt = tomlkit.time("12:34:56")
 
@@ -277,6 +377,54 @@ def test_comment_multiline_is_valid_toml() -> None:
     assert rendered == "# line one\n# line two\n#\n# line four\n"
     # The rendered document must round-trip.
     assert parse(rendered).as_string() == rendered
+
+
+@pytest.mark.parametrize(
+    "character", [chr(code) for code in range(32) if code not in (9, 10, 13)] + ["\x7f"]
+)
+@pytest.mark.parametrize("kind", ["standalone", "item", "array"])
+def test_comments_reject_control_characters(character: str, kind: str) -> None:
+    doc = parse("value = 1 # original\nvalues = [1]\n")
+    original = doc.as_string()
+    text = f"before{character}after"
+
+    with pytest.raises(ValueError, match="Comment cannot contain"):
+        if kind == "standalone":
+            doc.add(tomlkit.comment(text))
+        elif kind == "item":
+            doc["value"].comment(text)
+        else:
+            doc["values"].add_line(2, comment=text)
+
+    assert doc.as_string() == original
+    assert doc.unwrap() == {"value": 1, "values": [1]}
+
+
+@pytest.mark.parametrize("text", ["before\rafter", "before\r", "before\r\r\nafter"])
+def test_comment_rejects_bare_carriage_return(text: str) -> None:
+    with pytest.raises(ValueError, match="Comment cannot contain"):
+        tomlkit.comment(text)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_comment_preserves_valid_line_endings(newline: str) -> None:
+    doc = tomlkit.document()
+    doc.add(tomlkit.comment(f"one{newline}two{newline}"))
+    rendered = f"# one{newline}# two{newline}#\n"
+    assert doc.as_string() == rendered
+    assert parse(rendered).as_string() == rendered
+
+
+def test_comment_apis_preserve_tabs_and_unicode() -> None:
+    text = "tab\tunicode \u00e9 \u0085 \u2028"
+    doc = parse("value = 1\nvalues = []\n")
+    doc.add(tomlkit.comment(text))
+    doc["value"].comment(text)
+    doc["values"].add_line(2, comment=text)
+    rendered = doc.as_string()
+    assert rendered.count(text) == 3
+    assert parse(rendered).as_string() == rendered
+    assert parse(rendered).unwrap() == {"value": 1, "values": [2]}
 
 
 def test_array() -> None:
@@ -320,6 +468,50 @@ def test_key_value() -> None:
     assert isinstance(i, Integer)
 
 
+@pytest.mark.parametrize(
+    "src",
+    ["foo = 12", "foo = 12\n", "  foo = 12", "foo = 12   ", "foo = 12  # comment\n"],
+)
+def test_key_value_allows_trailing_whitespace_and_comment(src: str) -> None:
+    k, i = tomlkit.key_value(src)
+
+    assert k.key == "foo"
+    assert i == 12
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "foo = 12 junk",
+        "foo = 12 = 13",
+        "foo = 12]]]",
+    ],
+)
+def test_key_value_raises_on_trailing_chars(src: str) -> None:
+    # parse() rejects each of these; key_value() must agree.
+    with pytest.raises(UnexpectedCharError):
+        parse(src)
+
+    with pytest.raises(UnexpectedCharError):
+        tomlkit.key_value(src)
+
+
+def test_key_value_raises_on_a_second_pair() -> None:
+    # Two pairs are a valid document, but key_value() parses a single pair,
+    # so the second one is trailing input rather than a silently dropped value.
+    assert dict(parse("foo = 12\nbar = 13")) == {"foo": 12, "bar": 13}
+
+    with pytest.raises(UnexpectedCharError):
+        tomlkit.key_value("foo = 12\nbar = 13")
+
+
+def test_key_value_raises_on_invalid_example(
+    invalid_example: Callable[[str], str],
+) -> None:
+    with pytest.raises(UnexpectedCharError):
+        tomlkit.key_value(invalid_example("key_value_with_trailing_chars"))
+
+
 def test_string() -> None:
     s = tomlkit.string('foo "')
 
@@ -345,6 +537,29 @@ def test_item_mixed_aray() -> None:
     t = tomlkit.item(example)
     assert t.as_string().strip() == expected
     assert dumps({"x": {"y": example}}).strip() == "[x]\ny = " + expected
+
+
+def test_item_inline_table_preserves_key_order() -> None:
+    # Inline tables cannot capture following keys, so their key order must be
+    # preserved under the default sort_keys=False, even when a value is itself
+    # a dict/table (#546).
+    assert (
+        tomlkit.item([[{"a": {"x": 1}, "b": 2}]]).as_string().strip()
+        == "[[{a = {x = 1}, b = 2}]]"
+    )
+
+    # Arrays of tables still render dict-valued keys last to avoid them
+    # capturing the following keys.
+    assert (
+        tomlkit.item([{"a": {"x": 1}, "b": 2}]).as_string() == "b = 2\n\n[a]\nx = 1\n"
+    )
+
+    # Sorting is purely alphabetical when explicitly requested: inline tables
+    # have no capture concern, so dict-valued keys are not forced last.
+    assert (
+        tomlkit.item([{"b": 2, "a": {"x": 1}}, "s"], _sort_keys=True).as_string()
+        == '[{a = {x = 1}, b = 2}, "s"]'
+    )
 
 
 def test_build_super_table() -> None:
@@ -511,6 +726,10 @@ def test_create_super_table_with_aot() -> None:
         ({"multiline": True}, 'My""String', '"""My""String"""'),
         ({"multiline": True}, 'My"""String', '"""My""\\"String"""'),
         ({"multiline": True}, 'My""""String', '"""My""\\""String"""'),
+        # a lone CR is a control char and is escaped, but a CRLF line ending is
+        # left intact
+        ({"multiline": True}, "My\rString", '"""My\\rString"""'),
+        ({"multiline": True}, "My\r\nString", '"""My\r\nString"""'),
         (
             {"multiline": True},
             '"""My"""Str"""ing"""',
@@ -572,6 +791,9 @@ def test_create_multiline_string_with_leading_newline_round_trips(
         ({"literal": True}, "My\x0cString"),
         ({"literal": True}, "My\x7fString"),
         ({"multiline": True, "literal": True}, "My'''String"),
+        # a lone CR cannot be represented in a multiline literal string
+        ({"multiline": True, "literal": True}, "My\rString"),
+        ({"multiline": True, "literal": True}, "My\r\nMy\rString"),
     ],
 )
 def test_create_string_with_invalid_characters(
@@ -611,3 +833,98 @@ def test_parse_accepts_nesting_at_the_depth_limit() -> None:
     assert parse(array).as_string() == array
     dotted = ".".join(["a"] * depth) + " = 1"
     assert parse(dotted).as_string() == dotted
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "0",
+        "42",
+        "1_000",
+        "5_349_221",
+        "+1_000",
+        "-1_000",
+        "0xdead_beef",
+        "0xDEAD_BEEF",
+        "0o7_7",
+        "0b1_0",
+    ],
+)
+def test_integer_preserves_grouping_underscores(raw: str) -> None:
+    assert tomlkit.integer(raw).as_string() == raw
+    assert int(tomlkit.integer(raw)) == int(raw, 0)
+
+
+@pytest.mark.parametrize("raw", ["1_000", "0xdead_beef", "+1_000", "0o7_7"])
+def test_integer_emission_matches_parse(raw: str) -> None:
+    doc = tomlkit.document()
+    doc["n"] = tomlkit.integer(raw)
+    assert tomlkit.dumps(doc) == f"n = {raw}\n"
+    # the emission path agrees with the parse path on the same literal
+    assert (
+        tomlkit.integer(raw).as_string()
+        == tomlkit.parse(f"n = {raw}\n")["n"].as_string()
+    )
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",
+        "abc",
+        "_100",
+        "100_",
+        "1__000",
+        "01_2",
+        "0x_1",
+        "0X1",  # the parser only accepts a lowercase prefix
+        "+0x1",  # hex/oct/bin take no sign
+        "-0o7",
+        " 1",
+        "1 ",
+        "1.0",
+        "1e3",
+    ],
+)
+def test_integer_rejects_invalid_strings(raw: str) -> None:
+    with pytest.raises(ValueError):
+        tomlkit.integer(raw)
+
+
+def test_integer_from_int_unchanged() -> None:
+    assert tomlkit.integer(1000).as_string() == "1000"
+    assert int(tomlkit.integer(1000)) == 1000
+
+
+def test_parse_dotted_key_with_subsequent_key_at_nesting_limit() -> None:
+    """Issue #714: dotted key at nesting limit with subsequent key parses without RecursionError."""
+    depth = Parser.MAX_NESTING_DEPTH
+    key = ".".join(["a"] * depth)
+
+    # Document root
+    doc_root = tomlkit.parse(f"{key} = 1\na.b = 2\n")
+    assert doc_root["a"]["b"] == 2
+
+    # Inside table
+    doc_table = tomlkit.parse(f"[t]\n{key} = 1\na.b = 2\n")
+    assert doc_table["t"]["a"]["b"] == 2
+
+
+def test_parse_bytes_invalid_utf8_raises() -> None:
+    data = b'a = "\xff"\n'
+    with pytest.raises(UnicodeDecodeError):
+        parse(data)
+
+    with pytest.raises(UnicodeDecodeError):
+        loads(data)
+
+    with pytest.raises(UnicodeDecodeError):
+        load(io.BytesIO(data))
+
+
+def test_parse_bytes_valid_utf8() -> None:
+    data = b'a = "\xc3\xa9"\n'
+    doc = parse(data)
+    assert doc["a"] == "\xe9"
+    assert loads(data)["a"] == "\xe9"
+    assert load(io.BytesIO(data))["a"] == "\xe9"

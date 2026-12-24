@@ -7,6 +7,7 @@ import inspect
 import re
 import string
 
+from collections.abc import Callable
 from collections.abc import Collection
 from collections.abc import Iterable
 from collections.abc import Iterator
@@ -19,6 +20,7 @@ from datetime import tzinfo
 from enum import Enum
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import SupportsIndex
 from typing import TypeVar
 from typing import overload
 
@@ -30,6 +32,7 @@ from tomlkit._types import _CustomInt
 from tomlkit._types import _CustomList
 from tomlkit._utils import CONTROL_CHARS
 from tomlkit._utils import escape_string
+from tomlkit._utils import validate_comment
 from tomlkit.exceptions import ConvertError
 from tomlkit.exceptions import InvalidStringError
 
@@ -38,6 +41,7 @@ if TYPE_CHECKING:
     from typing import Protocol
 
     from tomlkit import container
+    from tomlkit.container import Container
     from tomlkit.container import OutOfOrderTableProxy
 
     class Encoder(Protocol):
@@ -111,6 +115,110 @@ def item(value: ItemT, _parent: Item | None = ..., _sort_keys: bool = ...) -> It
 def item(value: object, _parent: Item | None = ..., _sort_keys: bool = ...) -> Item: ...
 
 
+def _sort_container_body(container: Container, inline: bool = False) -> None:
+    """Reorder *container*'s entries by key, in place, and recurse.
+
+    For a regular table each key keeps the comment and whitespace lines that
+    precede it, and any trailing lines after the last key stay at the end. For
+    an INLINE table the separators between entries (a ``,`` and the spaces
+    around it) are positional whitespace rather than trivia owned by the
+    following key, so only the real ``(key, value)`` entries are permuted
+    among their slots while every separator stays put -- otherwise the entry
+    moved to the front would drag a leading separator space with it, sorting
+    ``{z=2, a=1}`` to ``{ a=1, z=2}``. Containers holding an out-of-order
+    table (a key spread over several body positions) are left in place, since
+    their entries cannot be linearly reordered, but their nested tables are
+    still sorted.
+    """
+    out_of_order = any(isinstance(idx, tuple) for idx in container._map.values())
+
+    if not out_of_order and inline:
+        # Permute only the keyed entries; leave every separator in place.
+        real_positions = [
+            i for i, (key, _v) in enumerate(container._body) if key is not None
+        ]
+        real_entries = [container._body[i] for i in real_positions]
+        real_entries.sort(key=lambda kv: (isinstance(kv[1], dict), kv[0].key))
+        for position, entry in zip(real_positions, real_entries):
+            container._body[position] = entry
+        container._map = {}
+        for index, (key, _value) in enumerate(container._body):
+            if key is not None:
+                container._map[key] = index
+    elif not out_of_order:
+        groups: list[tuple[tuple[bool, str], list[tuple[Key | None, Item]]]] = []
+        pending: list[tuple[Key | None, Item]] = []
+        for key, value in container._body:
+            if key is None:
+                pending.append((key, value))
+            else:
+                # Same order as the plain-dict branch of ``item``: a value that
+                # renders as its own table section sorts after the inline
+                # values, so a key never ends up under a preceding section
+                # header.
+                sort_key = (isinstance(value, dict), key.key)
+                groups.append((sort_key, [*pending, (key, value)]))
+                pending = []
+
+        groups.sort(key=lambda group: group[0])
+
+        new_body: list[tuple[Key | None, Item]] = []
+        for _, entries in groups:
+            new_body.extend(entries)
+        new_body.extend(pending)
+
+        old_last = container._previous_item()
+        container._body[:] = new_body
+        new_last = container._previous_item()
+
+        # A comment at the end of a file needs a newline if another key follows.
+        if old_last is not None and new_last is not None and old_last is not new_last:
+            end = _last_rendered_item(old_last)
+            if not isinstance(end, Whitespace) and "\n" not in end.trivia.trail:
+                newline = "\r\n" if new_last.trivia.trail.endswith("\r\n") else "\n"
+                end.trivia.trail += newline
+
+        container._map = {}
+        for index, (key, _value) in enumerate(new_body):
+            if key is not None:
+                container._map[key] = index
+
+    for _key, value in container._body:
+        _sort_item_keys(value)
+
+
+def _last_rendered_item(value: Item) -> Item:
+    if isinstance(value, AoT) and value:
+        value = value[-1]
+    if isinstance(value, Table):
+        child = value.value._previous_item()
+        if child is not None:
+            return _last_rendered_item(child)
+    return value
+
+
+def _sort_item_keys(value: Item) -> None:
+    """Sort the keys of *value* in place if it is a table-like item."""
+    if isinstance(value, InlineTable):
+        _sort_container_body(value.value, inline=True)
+    elif isinstance(value, Table):
+        _sort_container_body(value.value)
+    elif isinstance(value, AoT):
+        for table in value.body:
+            if isinstance(table, InlineTable):
+                _sort_container_body(table.value, inline=True)
+            elif isinstance(table, Table):
+                _sort_container_body(table.value)
+    elif isinstance(value, Array):
+        # Recurse into array ELEMENTS: an inline table (or a nested array
+        # of them) can sit inside an ordinary array, and its keys must sort
+        # too. The array's own element ORDER is left untouched -- a list is
+        # ordered data, not a key set, so only the keys within each
+        # table-like element are reordered.
+        for element in value:
+            _sort_item_keys(element)
+
+
 def item(value: Any, _parent: Item | None = None, _sort_keys: bool = False) -> Item:
     """Create a TOML item from a Python object.
 
@@ -128,6 +236,19 @@ def item(value: Any, _parent: Item | None = None, _sort_keys: bool = False) -> I
     from tomlkit.container import Container
 
     if isinstance(value, Item):
+        # An already-built item is returned as is, except that ``_sort_keys``
+        # must reach the keys of a parsed table too: without this, only the
+        # top-level container (which reaches the ``dict`` branch below) gets
+        # sorted, while nested tables, inline tables, arrays of tables and
+        # inline tables inside an ordinary array keep their original order
+        # (#614). A sorted copy is returned so the caller's document is not
+        # mutated. ``Array`` is included so an inline table sitting inside a
+        # top-level array is reached too; ``_sort_item_keys`` recurses into
+        # array elements while leaving their order untouched.
+        if _sort_keys and isinstance(value, (Table, InlineTable, AoT, Array)):
+            sorted_value = copy.deepcopy(value)
+            _sort_item_keys(sorted_value)
+            return sorted_value
         return value
 
     if isinstance(value, bool):
@@ -161,14 +282,23 @@ def item(value: Any, _parent: Item | None = None, _sort_keys: bool = False) -> I
             a = Array([], Trivia())
             table_constructor = InlineTable
 
+        if table_constructor is Table:
+            # AoT tables render as ``[[table]]`` headers, so dict-valued keys
+            # must come last to avoid them capturing the following keys.
+            def _sort_key(i: tuple[Any, Any]) -> Any:
+                return (isinstance(i[1], dict), i[0] if _sort_keys else 1)
+        else:
+            # Inline tables cannot capture, so there is no need to put
+            # dict-valued keys last: preserve insertion order, or sort purely
+            # by key when explicitly requested. See #546.
+            def _sort_key(i: tuple[Any, Any]) -> Any:
+                return i[0] if _sort_keys else 1
+
         for v in value:
             if isinstance(v, dict):
                 table = table_constructor(Container(), Trivia(), True)
 
-                for k, _v in sorted(
-                    v.items(),
-                    key=lambda i: (isinstance(i[1], dict), i[0] if _sort_keys else 1),
-                ):
+                for k, _v in sorted(v.items(), key=_sort_key):
                     i = item(_v, _parent=table, _sort_keys=_sort_keys)
                     if isinstance(table, InlineTable):
                         i.trivia.trail = ""
@@ -193,7 +323,8 @@ def item(value: Any, _parent: Item | None = None, _sort_keys: bool = False) -> I
             value.microsecond,
             value.tzinfo,
             Trivia(),
-            value.isoformat().replace("+00:00", "Z"),
+            _format_datetime(value).replace("+00:00", "Z"),
+            fold=value.fold,
         )
     elif isinstance(value, date):
         return Date(value.year, value.month, value.day, Trivia(), value.isoformat())
@@ -205,21 +336,42 @@ def item(value: Any, _parent: Item | None = None, _sort_keys: bool = False) -> I
             value.microsecond,
             value.tzinfo,
             Trivia(),
-            value.isoformat(),
+            _format_time(value),
+            fold=value.fold,
         )
     else:
         for encoder in CUSTOM_ENCODERS:
             try:
                 # Check if encoder accepts keyword arguments for backward compatibility
                 sig = inspect.signature(encoder)
-                if "_parent" in sig.parameters or any(
+                has_kwargs = any(
                     p.kind == p.VAR_KEYWORD for p in sig.parameters.values()
-                ):
-                    # New style encoder that can accept additional parameters
-                    rv = encoder(value, _parent=_parent, _sort_keys=_sort_keys)  # type: ignore[call-arg]
-                else:
-                    # Old style encoder that only accepts value
-                    rv = encoder(value)
+                )
+                first_parameter = next(iter(sig.parameters.values()), None)
+                bound_name = (
+                    first_parameter.name
+                    if first_parameter is not None
+                    and first_parameter.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD
+                    else None
+                )
+                context = {"_parent": _parent, "_sort_keys": _sort_keys}
+                kwargs = {
+                    name: argument
+                    for name, argument in context.items()
+                    if name != bound_name
+                    and (
+                        has_kwargs
+                        or (
+                            name in sig.parameters
+                            and sig.parameters[name].kind
+                            in (
+                                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                                inspect.Parameter.KEYWORD_ONLY,
+                            )
+                        )
+                    )
+                }
+                rv = encoder(value, **kwargs)
             except ConvertError:
                 pass
             else:
@@ -230,6 +382,50 @@ def item(value: Any, _parent: Item | None = None, _sort_keys: bool = False) -> I
                 return rv
 
     raise ConvertError(f"Unable to convert an object of {type(value)} to a TOML item")
+
+
+def _format_time(value: time) -> str:
+    # TOML local times carry no offset or timezone (the spec's examples
+    # are plain ``07:32:00``); keeping the offset in the rendered raw
+    # value would produce a literal this library's own parser rejects.
+    # Built from the fields (not ``isoformat``/``replace``) so it stays
+    # correct even when called on a ``Time`` from ``Time._new``.
+    s = f"{value.hour:02d}:{value.minute:02d}:{value.second:02d}"
+    if value.microsecond:
+        s += f".{value.microsecond:06d}".rstrip("0")
+    return s
+
+
+def _format_datetime(value: datetime) -> str:
+    # TOML offsets are ``HH:MM``, but ``isoformat`` adds seconds for an
+    # offset that is not a whole number of minutes (e.g. the LMT offsets
+    # ``zoneinfo`` gives for historical dates), which no TOML parser accepts.
+    # Such a value is written as the same instant in UTC. The conversion
+    # uses a plain ``datetime`` so it does not go back through ``_new``.
+    offset = value.utcoffset()
+    if offset is None or not offset % timedelta(minutes=1):
+        return value.isoformat()
+    utc = (
+        datetime(
+            value.year,
+            value.month,
+            value.day,
+            value.hour,
+            value.minute,
+            value.second,
+            value.microsecond,
+        )
+        - offset
+    )
+    return utc.isoformat() + "+00:00"
+
+
+# A carriage return that is not the CR of a CRLF line ending. Inside a multiline
+# string only a raw line feed or a CRLF pair is a valid line ending; a lone CR is
+# a control character that a basic string must escape.
+_BARE_CR = re.compile(r"\r(?!\n)")
+
+_BARE_KEY_CHARS = frozenset(string.ascii_letters + string.digits + "-_")
 
 
 class StringType(Enum):
@@ -254,26 +450,14 @@ class StringType(Enum):
     @property
     def escaped_sequences(self) -> Collection[str]:
         # https://toml.io/en/v1.0.0#string
-        escaped_in_basic = CONTROL_CHARS | {"\\"}
-        allowed_in_multiline = {"\n", "\r"}
-        return {
-            StringType.SLB: escaped_in_basic | {'"'},
-            StringType.MLB: (escaped_in_basic | {'"""'}) - allowed_in_multiline,
-            StringType.SLL: (),
-            StringType.MLL: (),
-        }[self]
+        return _ESCAPED_SEQUENCES[self]
 
     @property
     def invalid_sequences(self) -> Collection[str]:
         # https://toml.io/en/v1.0.0#string
-        forbidden_in_literal = CONTROL_CHARS - {"\t"}
-        allowed_in_multiline = {"\n", "\r"}
-        return {
-            StringType.SLB: (),
-            StringType.MLB: (),
-            StringType.SLL: forbidden_in_literal | {"'"},
-            StringType.MLL: (forbidden_in_literal | {"'''"}) - allowed_in_multiline,
-        }[self]
+        # CR stays forbidden in multiline: the value is checked with CRLF
+        # pairs collapsed, so any remaining CR is a lone control character
+        return _INVALID_SEQUENCES[self]
 
     @property
     def unit(self) -> str:
@@ -298,6 +482,23 @@ class StringType(Enum):
             StringType.SLL: StringType.MLL,
             StringType.MLL: StringType.SLL,
         }[self]
+
+
+_ESCAPED_IN_BASIC = CONTROL_CHARS | {"\\"}
+_FORBIDDEN_IN_LITERAL = CONTROL_CHARS - {"\t"}
+_ESCAPED_SEQUENCES: dict[StringType, Collection[str]] = {
+    StringType.SLB: _ESCAPED_IN_BASIC | {'"'},
+    # raw line breaks are allowed in multiline strings
+    StringType.MLB: (_ESCAPED_IN_BASIC | {'"""'}) - {"\n", "\r"},
+    StringType.SLL: (),
+    StringType.MLL: (),
+}
+_INVALID_SEQUENCES: dict[StringType, Collection[str]] = {
+    StringType.SLB: (),
+    StringType.MLB: (),
+    StringType.SLL: _FORBIDDEN_IN_LITERAL | {"'"},
+    StringType.MLL: (_FORBIDDEN_IN_LITERAL | {"'''"}) - {"\n"},
+}
 
 
 class BoolType(Enum):
@@ -404,9 +605,7 @@ class SingleKey(Key):
             raise TypeError("Keys must be strings")
 
         if t is None:
-            if not k or any(
-                c not in string.ascii_letters + string.digits + "-" + "_" for c in k
-            ):
+            if not k or not _BARE_KEY_CHARS.issuperset(k):
                 t = KeyType.Basic
             else:
                 t = KeyType.Bare
@@ -500,8 +699,7 @@ class Item:
 
     def comment(self, comment: str) -> Item:
         """Attach a comment to this item"""
-        if "\n" in comment or "\r" in comment:
-            raise ValueError("Comment cannot contain line breaks")
+        validate_comment(comment)
         if not comment.strip().startswith("#"):
             comment = "# " + comment
 
@@ -641,7 +839,7 @@ class Integer(Item, _CustomInt):
         if self._sign and result >= 0:
             raw = f"+{raw}"
 
-        return Integer(result, self._trivia, raw)
+        return Integer(result, self._trivia.copy(), raw)
 
     def _getstate(self, protocol: int = 3) -> tuple[int, Trivia, str]:
         return int(self), self._trivia, self._raw
@@ -862,10 +1060,11 @@ class Float(Item, _CustomFloat):
     def _new(self, result: float) -> Float:
         raw = str(result)
 
-        if self._sign and result >= 0:
+        # -0.0 >= 0 is True, but str(-0.0) already carries its sign.
+        if self._sign and result >= 0 and not raw.startswith("-"):
             raw = f"+{raw}"
 
-        return Float(result, self._trivia, raw)
+        return Float(result, self._trivia.copy(), raw)
 
     def _getstate(self, protocol: int = 3) -> tuple[float, Trivia, str]:
         return float(self), self._trivia, self._raw
@@ -939,7 +1138,15 @@ class Float(Item, _CustomFloat):
             return result  # type: ignore[return-value]
         return self._new(result)
 
-    def __round__(self, ndigits: int = 0) -> Float:  # type: ignore[override]
+    @overload
+    def __round__(self, ndigits: None = None) -> Integer: ...
+
+    @overload
+    def __round__(self, ndigits: SupportsIndex) -> Float: ...
+
+    def __round__(self, ndigits: SupportsIndex | None = None) -> Integer | Float:
+        if ndigits is None:
+            return Integer._new(self, float.__round__(self))  # type: ignore[arg-type]
         return self._new(float.__round__(self, ndigits))
 
     def __rpow__(self, other: object, mod: None = None) -> Float:
@@ -1011,6 +1218,9 @@ class Bool(Item):
     __nonzero__ = __bool__
 
     def __eq__(self, other: object) -> bool:
+        if isinstance(other, Bool):
+            other = other.value
+
         if not isinstance(other, bool):
             return NotImplemented
 
@@ -1040,6 +1250,7 @@ class DateTime(Item, datetime):
         tzinfo: tzinfo | None,
         trivia: Trivia | None = None,
         raw: str | None = None,
+        fold: int = 0,
         **kwargs: object,
     ) -> DateTime:
         return datetime.__new__(
@@ -1052,6 +1263,7 @@ class DateTime(Item, datetime):
             second,
             microsecond,
             tzinfo=tzinfo,
+            fold=fold,
         )
 
     def __init__(
@@ -1066,11 +1278,12 @@ class DateTime(Item, datetime):
         tzinfo: tzinfo | None,
         trivia: Trivia | None = None,
         raw: str | None = None,
+        fold: int = 0,
         **kwargs: object,
     ) -> None:
         super().__init__(trivia or Trivia())
 
-        self._raw = raw or self.isoformat()
+        self._raw = raw or _format_datetime(self)
 
     def unwrap(self) -> datetime:
         (
@@ -1085,7 +1298,9 @@ class DateTime(Item, datetime):
             _,
             _,
         ) = self._getstate()
-        return datetime(year, month, day, hour, minute, second, microsecond, tzinfo)
+        return datetime(
+            year, month, day, hour, minute, second, microsecond, tzinfo, fold=self.fold
+        )
 
     @property
     def discriminant(self) -> int:
@@ -1132,6 +1347,7 @@ class DateTime(Item, datetime):
                 self.second,
                 self.microsecond,
                 self.tzinfo,
+                fold=self.fold,
             ).__sub__(other)
         else:
             result = super().__sub__(other)  # type: ignore[operator]
@@ -1144,14 +1360,14 @@ class DateTime(Item, datetime):
     def replace(self, *args: object, **kwargs: object) -> DateTime:
         return self._new(super().replace(*args, **kwargs))  # type: ignore[arg-type]
 
-    def astimezone(self, tz: tzinfo) -> DateTime:  # type: ignore[override]
+    def astimezone(self, tz: tzinfo | None = None) -> DateTime:
         result = super().astimezone(tz)
         if PY38:
             return result
         return self._new(result)
 
     def _new(self, result: datetime) -> DateTime:
-        raw = result.isoformat()
+        raw = _format_datetime(result)
 
         return DateTime(
             result.year,
@@ -1162,8 +1378,9 @@ class DateTime(Item, datetime):
             result.second,
             result.microsecond,
             result.tzinfo,
-            self._trivia,
+            self._trivia.copy(),
             raw,
+            fold=result.fold,
         )
 
     def _getstate(
@@ -1256,7 +1473,7 @@ class Date(Item, date):
     def _new(self, result: date) -> Date:
         raw = result.isoformat()
 
-        return Date(result.year, result.month, result.day, self._trivia, raw)
+        return Date(result.year, result.month, result.day, self._trivia.copy(), raw)
 
     def _getstate(self, protocol: int = 3) -> tuple[int, int, int, Trivia, str]:
         return (self.year, self.month, self.day, self._trivia, self._raw)
@@ -1276,8 +1493,9 @@ class Time(Item, time):
         tzinfo: tzinfo | None,
         trivia: Trivia | None = None,
         raw: str = "",
+        fold: int = 0,
     ) -> Time:
-        return time.__new__(cls, hour, minute, second, microsecond, tzinfo)
+        return time.__new__(cls, hour, minute, second, microsecond, tzinfo, fold=fold)
 
     def __init__(
         self,
@@ -1288,6 +1506,7 @@ class Time(Item, time):
         tzinfo: tzinfo | None,
         trivia: Trivia | None = None,
         raw: str = "",
+        fold: int = 0,
     ) -> None:
         super().__init__(trivia or Trivia())
 
@@ -1295,7 +1514,7 @@ class Time(Item, time):
 
     def unwrap(self) -> time:
         (hour, minute, second, microsecond, tzinfo, _, _) = self._getstate()
-        return time(hour, minute, second, microsecond, tzinfo)
+        return time(hour, minute, second, microsecond, tzinfo, fold=self.fold)
 
     @property
     def discriminant(self) -> int:
@@ -1312,7 +1531,7 @@ class Time(Item, time):
         return self._new(super().replace(*args, **kwargs))  # type: ignore[arg-type]
 
     def _new(self, result: time) -> Time:
-        raw = result.isoformat()
+        raw = _format_time(result)
 
         return Time(
             result.hour,
@@ -1320,8 +1539,9 @@ class Time(Item, time):
             result.second,
             result.microsecond,
             result.tzinfo,
-            self._trivia,
+            self._trivia.copy(),
             raw,
+            fold=result.fold,
         )
 
     def _getstate(
@@ -1464,7 +1684,14 @@ class Array(Item, _CustomList):  # type: ignore[type-arg]
 
     def as_string(self) -> str:
         if not self._multiline or not self._value:
-            return f"[{''.join(v.as_string() for v in self._iter_items())}]"
+            rendered = list(self._iter_items())
+            inner = "".join(v.as_string() for v in rendered)
+            if rendered and isinstance(rendered[-1], Comment):
+                # A trailing comment (e.g. from add_line(comment=...)) carries
+                # no newline, so keep the closing bracket off the comment line
+                # to produce parseable output (GH #580).
+                inner += "\n" + self.trivia.indent
+            return f"[{inner}]"
 
         s = "[\n"
         s += "".join(
@@ -1514,8 +1741,8 @@ class Array(Item, _CustomList):  # type: ignore[type-arg]
             4, 5, 6,
         ]
         """
-        if comment and ("\n" in comment or "\r" in comment):
-            raise ValueError("Comment cannot contain line breaks")
+        if comment:
+            validate_comment(comment)
         new_values: list[Item] = []
         first_indent = f"\n{indent}" if newline else indent
         if first_indent:
@@ -1574,6 +1801,13 @@ class Array(Item, _CustomList):  # type: ignore[type-arg]
         self._index_map.clear()
         self._value.clear()
 
+    def sort(
+        self, *, key: Callable[[Any], Any] | None = None, reverse: bool = False
+    ) -> None:
+        """Sort the array while preserving its formatting."""
+        for index, value in enumerate(sorted(self, key=key, reverse=reverse)):
+            self[index] = value
+
     def __len__(self) -> int:
         return list.__len__(self)
 
@@ -1584,10 +1818,10 @@ class Array(Item, _CustomList):  # type: ignore[type-arg]
         return list.__getitem__(self, key)
 
     def __setitem__(self, key: int | slice, value: Any) -> None:  # type: ignore[override]
-        it = item(value, _parent=self)
-        list.__setitem__(self, key, it)
         if isinstance(key, slice):
             raise ValueError("slice assignment is not supported")
+        it = item(value, _parent=self)
+        list.__setitem__(self, key, it)
         if key < 0:
             key += len(self)
         self._value[self._index_map[key]].value = it
@@ -1626,6 +1860,19 @@ class Array(Item, _CustomList):  # type: ignore[type-arg]
             last_item = self._value[idx - 1]
             if indent is None:
                 indent = last_item.indent
+                if (
+                    last_item.comment is not None
+                    and not isinstance(it, Whitespace)
+                    and (indent is None or "\n" not in indent.s)
+                ):
+                    # The comment runs to the end of the line, so start the new
+                    # item on the next line, indented like the comment's line.
+                    indent = Whitespace("\n    ")
+                    for group in reversed(self._value[:idx]):
+                        if group.indent is not None and "\n" in group.indent.s:
+                            line = re.findall(r"\r?\n[ \t]*", group.indent.s)[-1]
+                            indent = Whitespace(line)
+                            break
             if not isinstance(last_item.value, Null) and "\n" in default_indent:
                 # Copy the comma from the last item if 1) it contains a value and
                 # 2) the array is multiline
@@ -1650,16 +1897,21 @@ class Array(Item, _CustomList):  # type: ignore[type-arg]
             indent = Whitespace(default_indent)
         new_item = _ArrayItemGroup(value=it, indent=indent, comma=comma)
         self._value.insert(idx, new_item)
-        self._reindex()
+        if (
+            pos >= length
+            and len(self._index_map) == length
+            and not isinstance(it, (Comment, Whitespace, Null))
+        ):
+            self._index_map[length] = idx
+        else:
+            self._reindex()
 
     def __delitem__(self, key: int | slice) -> None:  # type: ignore[override]
         length = len(self)
         list.__delitem__(self, key)
 
         if isinstance(key, slice):
-            indices_to_remove = list(
-                range(key.start or 0, key.stop or length, key.step or 1)
-            )
+            indices_to_remove = list(range(*key.indices(length)))
         else:
             indices_to_remove = [length + key if key < 0 else key]
         for i in sorted(indices_to_remove, reverse=True):
@@ -1796,7 +2048,7 @@ class AbstractTable(Item, _CustomDict):  # type: ignore[type-arg]
     def item(self, key: Key | str) -> Item | OutOfOrderTableProxy:
         return self._value.item(key)
 
-    def setdefault(self, key: Key | str, default: Any) -> Any:  # type: ignore[override]
+    def setdefault(self, key: Key | str, default: Any = None) -> Any:
         super().setdefault(key, default)
         return self[key]
 
@@ -1832,7 +2084,7 @@ class AbstractTable(Item, _CustomDict):  # type: ignore[type-arg]
 
     def __setitem__(self, key: Key | str, value: Any) -> None:
         if not isinstance(value, Item):
-            value = item(value, _parent=self)
+            value = self._value._item_for_key(key, value, parent=self)
 
         is_replace = key in self
         self._value[key] = value
@@ -1891,6 +2143,18 @@ class Table(AbstractTable):
             self.display_name,
         )
 
+    def __deepcopy__(self, memo: dict[int, Any]) -> Table:
+        res = type(self)(
+            copy.deepcopy(self._value, memo),
+            copy.deepcopy(self._trivia, memo),
+            self._is_aot_element,
+            self._is_super_table,
+            self.name,
+            self.display_name,
+        )
+        memo[id(self)] = res
+        return res
+
     def append(self, key: Key | str | None, _item: Any) -> Table:
         """
         Appends a (key, item) to the table.
@@ -1913,7 +2177,9 @@ class Table(AbstractTable):
 
         indent = m.group(1)
 
-        if not isinstance(_item, Whitespace):
+        # A table split out of order is looked up as an OutOfOrderTableProxy,
+        # which has no trivia; its parts keep their own indentation.
+        if isinstance(_item, Item) and not isinstance(_item, Whitespace):
             m = re.match("(?s)^([^ ]*)(.*)$", _item.trivia.indent)
             if not m:
                 _item.trivia.indent = indent
@@ -2117,7 +2383,15 @@ class InlineTable(AbstractTable):
                 # Insert the deferred separator right after the previous value,
                 # not after any trailing comment/whitespace -- otherwise the
                 # comma is swallowed by a trailing comment (see #512).
-                buf = f"{buf[:last_value_end]},{buf[last_value_end:]}"
+                # Match the conventional ", " spacing used by the explicit
+                # separators already in the table. Only add the space when the
+                # text that will follow the comma (the previous value's trailing
+                # trivia plus the new key's own indent) does not already start
+                # with one, so a padded table like ``{ a = 1 }`` -- which
+                # contributes the space itself -- does not end up double-spaced.
+                following = buf[last_value_end:] + v.trivia.indent
+                separator = "," if following.startswith(" ") else ", "
+                buf = f"{buf[:last_value_end]}{separator}{buf[last_value_end:]}"
                 needs_separator = False
 
             v_trivia_trail = v.trivia.trail.replace("\n", "")
@@ -2146,12 +2420,22 @@ class InlineTable(AbstractTable):
                 and i < last_item_idx
             ):
                 buf += ","
-                if self._new:
+                if self._new or not self._space_follows(i):
                     buf += " "
 
         buf += "}"
 
         return buf
+
+    def _space_follows(self, i: int) -> bool:
+        """Whether the text rendered after body element ``i`` starts with
+        whitespace, so a separator comma placed before it needs no space."""
+        body = self._value.body
+        if i + 1 >= len(body):
+            return False
+        k, v = body[i + 1]
+        following = v.s if k is None and isinstance(v, Whitespace) else v.trivia.indent
+        return following[:1] in (" ", "\t")
 
     def _render_dotted(self, key: Key, table: Table) -> list[str]:
         """Render a table materialized from a dotted key as a list of
@@ -2170,18 +2454,30 @@ class InlineTable(AbstractTable):
                     f"{prefix}{v.trivia.indent}{k.as_string()}{k.sep}{v.as_string()}"
                     f"{v.trivia.comment_ws}{v.trivia.comment}{trail}"
                 )
+        if not parts:
+            # every key under the prefix was removed, keep it as an empty table
+            return [f"{key.as_string()} = {{}}"]
         return parts
 
     def __setitem__(self, key: Key | str, value: Any) -> None:
         if hasattr(value, "trivia") and value.trivia.comment:
             value.trivia.comment = ""
         if not isinstance(value, Item):
-            value = item(value, _parent=self)
+            value = self._value._item_for_key(key, value, parent=self)
         self._validate_child(value)
         super().__setitem__(key, value)
 
     def __copy__(self) -> InlineTable:
         return type(self)(self._value.copy(), self._trivia.copy(), self._new)
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> InlineTable:
+        res = type(self)(
+            copy.deepcopy(self._value, memo),
+            copy.deepcopy(self._trivia, memo),
+            self._new,
+        )
+        memo[id(self)] = res
+        return res
 
     def _getstate(self, protocol: int = 3) -> tuple[container.Container, Trivia]:
         return (self._value, self._trivia)
@@ -2223,12 +2519,18 @@ class String(str, Item):
 
     def __add__(self, other: str) -> String:
         result = super().__add__(other)
-        original = self._original + getattr(other, "_original", other)
+        if isinstance(other, String):
+            original = self._original + other._original
+        else:
+            escaped = self._t.escaped_sequences
+            original = self._original + (
+                escape_string(other, escaped) if escaped else other
+            )
 
         return self._new(result, original)
 
     def _new(self, result: str, original: str) -> String:
-        return String(self._t, result, original, self._trivia)
+        return String(self._t, result, original, self._trivia.copy())
 
     def _getstate(self, protocol: int = 3) -> tuple[StringType, str, str, Trivia]:
         return self._t, str(self), self._original, self._trivia
@@ -2240,20 +2542,24 @@ class String(str, Item):
         value = decode(value)
 
         invalid = type_.invalid_sequences
-        if any(c in value for c in invalid):
+        # collapse CRLF line endings so only a lone CR trips the CR check
+        checked = value.replace("\r\n", "\n")
+        if any(c in checked for c in invalid):
             raise InvalidStringError(value, invalid, type_.value)
 
-        escaped = type_.escaped_sequences
-        string_value = escape_string(value, escaped) if escape and escaped else value
+        string_value = value
+        if escape:
+            string_value = escape_string(string_value, type_.escaped_sequences)
+            if type_ is StringType.MLB and escape:
+                string_value = _BARE_CR.sub(r"\\r", string_value)
+            if type_.is_multiline() and string_value[:1] in ("\n", "\r"):
+                # A newline immediately following the opening delimiter of a
+                # multiline string is trimmed by the parser, so a value that
+                # starts with a newline would otherwise lose it on round-trip.
+                # Emit an extra leading newline (the trimmed one) to preserve it.
+                string_value = "\n" + string_value
 
-        if type_.is_multiline() and string_value[:1] in ("\n", "\r"):
-            # A newline immediately following the opening delimiter of a
-            # multiline string is trimmed by the parser, so a value that
-            # starts with a newline would otherwise lose it on round-trip.
-            # Emit an extra leading newline (the trimmed one) to preserve it.
-            string_value = "\n" + string_value
-
-        return cls(type_, decode(value), string_value, Trivia())
+        return cls(type_, value, string_value, Trivia())
 
 
 class AoT(Item, _CustomList):  # type: ignore[type-arg]
@@ -2307,7 +2613,19 @@ class AoT(Item, _CustomList):  # type: ignore[type-arg]
         return self._body[key]
 
     def __setitem__(self, key: slice | int, value: Any) -> None:  # type: ignore[override]
-        self._body[key] = item(value, _parent=self)
+        if isinstance(key, slice):
+            value = [item(v, _parent=self) for v in value]
+            for table in value:
+                if not isinstance(table, Table):
+                    raise ValueError(
+                        f"Unsupported assignment value type: {type(table)}"
+                    )
+        else:
+            value = item(value, _parent=self)
+            if not isinstance(value, Table):
+                raise ValueError(f"Unsupported assignment value type: {type(value)}")
+        self._body[key] = value
+        list.__setitem__(self, key, value)
 
     def __delitem__(self, key: slice | int) -> None:  # type: ignore[override]
         del self._body[key]

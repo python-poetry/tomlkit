@@ -22,6 +22,74 @@ from tomlkit.exceptions import TOMLKitError
 from tomlkit.toml_document import TOMLDocument
 
 
+@pytest.mark.parametrize(
+    "content,path",
+    [
+        ("before = 1\n  value  =  'old' # keep\nafter = 2\n", ()),
+        ("before = 1\r\nvalue = 'old' # keep\r\nafter = 2\r\n", ()),
+        ("[table]\nbefore = 1\n  value  =  'old' # keep\nafter = 2\n", ("table",)),
+        ("table = {before = 1, value = 'old', after = 2}\n", ("table",)),
+        (
+            "[table.a]\nx = 1\n[other]\ny = 2\n[table]\nvalue = 'old' # keep\n",
+            ("table",),
+        ),
+    ],
+)
+def test_replace_literal_string_preserves_table_style(
+    content: str, path: tuple[str, ...]
+) -> None:
+    doc = parse(content)
+    table: Any = doc
+    for key in path:
+        table = table[key]
+    table["value"] = "new"
+    assert doc.as_string() == content.replace("'old'", "'new'")
+    assert table["value"] == dict(table)["value"] == table.unwrap()["value"] == "new"
+    assert parse(doc.as_string()).unwrap() == doc.unwrap()
+
+    # Explicit items retain the caller's quote choice instead of inheriting it.
+    table["value"] = tomlkit.string("explicit")
+    assert doc.as_string() == content.replace("'old'", '"explicit"')
+    table["value"] = tomlkit.string("literal", literal=True)
+    assert doc.as_string() == content.replace("'old'", "'literal'")
+    table.update(value="updated")
+    assert doc.as_string() == content.replace("'old'", "'updated'")
+    table["value"] = "can't"
+    assert doc.as_string() == content.replace("'old'", '"can\'t"')
+    assert parse(doc.as_string()).unwrap() == doc.unwrap()
+
+
+@pytest.mark.parametrize("value", ["", "unicode λ", "a\\b", 'a"b', "a\tb"])
+def test_replace_literal_string_preserves_value(value: str) -> None:
+    doc = parse("value = 'old'\n")
+    doc["value"] = value
+    assert doc.as_string() == f"value = '{value}'\n"
+    assert parse(doc.as_string())["value"] == value
+
+
+@pytest.mark.parametrize("value", ["can't", "a\nb", "a\rb", "a\x00b", "a\x7fb"])
+def test_replace_literal_string_falls_back_to_basic(value: str) -> None:
+    doc = parse("value = 'old' # keep\n")
+    doc["value"] = value
+    assert doc.as_string() == f"value = {tomlkit.string(value).as_string()} # keep\n"
+    assert parse(doc.as_string())["value"] == value
+
+
+@pytest.mark.parametrize("original", ['"old"', "'''old'''", '"""old"""', "1"])
+def test_replace_other_items_keeps_default_string_style(original: str) -> None:
+    doc = parse(f"value = {original}\n")
+    doc["value"] = "new"
+    assert doc.as_string() == 'value = "new"\n'
+
+
+def test_literal_replacement_does_not_change_new_keys_or_arrays() -> None:
+    doc = parse("value = 'old'\narray = ['old']\n")
+    doc["new"] = "new"
+    doc["array"][0] = "new"
+    doc["value"] = 2
+    assert doc.as_string() == 'value = 2\narray = ["new"]\nnew = "new"\n'
+
+
 def test_document_is_a_dict(example: Callable[[str], str]) -> None:
     content = example("example")
 
@@ -158,6 +226,27 @@ name = "bar"
     d.update(doc)
 
     assert "tool" in d
+
+
+def test_unwrap_keeps_key_order_after_replacing_a_value() -> None:
+    # unwrap() reads _map, which re-inserts a replaced key and so moves it
+    # last; the order has to follow the body, like dumps() and keys() do.
+    doc = parse("a = 1\nb = 2\nc = 3\n")
+    doc["b"] = 9
+
+    assert list(doc.unwrap()) == ["a", "b", "c"]
+    assert list(doc.keys()) == ["a", "b", "c"]
+    assert tomlkit.dumps(doc) == "a = 1\nb = 9\nc = 3\n"
+
+
+def test_unwrap_follows_the_body_when_a_value_becomes_a_table() -> None:
+    # here moving the key is correct: a bare key promoted to [table] has to be
+    # emitted after the inline entries, and unwrap() should agree with dumps()
+    doc = parse("a = 1\nb = 2\n")
+    doc["a"] = {"x": 1}
+
+    assert tomlkit.dumps(doc) == "b = 2\n\n[a]\nx = 1\n"
+    assert list(doc.unwrap()) == ["b", "a"]
 
 
 def test_toml_document_unwrap() -> None:
@@ -643,6 +732,58 @@ def test_valid_out_of_order_independent_tables() -> None:
     assert doc.as_string() == "[a]\nx=1\n[zz]\n[a.b]\nc=1\n"
 
 
+def test_valid_out_of_order_super_table_extended_by_dotted_key() -> None:
+    # A deep header [a.b.c] makes a.b an implicit super-table; reopening [a] and
+    # extending a.b via a dotted key (b.z) only adds a key to that super-table,
+    # it is not a table redefinition.  stdlib tomllib accepts this, so it must
+    # parse and round-trip byte-for-byte rather than raise. (The concrete-table
+    # form `[a.b]` then `[a]` `b.z=1` stays rejected, covered above.)
+    doc = parse("[a.b.c]\n[a]\nb.z = 1\n")
+    assert doc.unwrap() == {"a": {"b": {"c": {}, "z": 1}}}
+    assert doc.as_string() == "[a.b.c]\n[a]\nb.z = 1\n"
+
+
+def test_valid_out_of_order_table_header_after_dotted_keys() -> None:
+    # An out-of-order table header extending a super table formed by multiple
+    # dotted keys must not be falsely rejected as duplicate (#632).
+    content = """\
+[a]
+b.c = 1
+b.d = 2
+
+[x]
+y = 1
+
+[a.b.e]
+f = 3
+"""
+    doc = parse(content)
+    assert doc.unwrap() == {
+        "a": {"b": {"c": 1, "d": 2, "e": {"f": 3}}},
+        "x": {"y": 1},
+    }
+    assert doc.as_string() == content
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (" [a.b.c.d]\n[a.b.c]\n", {"a": {"b": {"c": {"d": {}}}}}),
+        (" [[a.b.c.d]]\n[a.b.c]\n", {"a": {"b": {"c": {"d": [{}]}}}}),
+        (" [a.b.c.d]\n[x]\n[a.b.c]\n", {"a": {"b": {"c": {"d": {}}}}, "x": {}}),
+    ],
+)
+def test_out_of_order_table_after_indented_header(
+    content: str, expected: dict[str, Any]
+) -> None:
+    # https://github.com/python-poetry/tomlkit/issues/263 covered `[a.b]` after
+    # an indented `[[a.b.c]]`. One level deeper, the out-of-order table lands
+    # under an intermediate table that carries the header's indent.
+    doc = parse(content)
+    assert doc.unwrap() == expected
+    assert doc.as_string() == content
+
+
 def test_set_value_on_out_of_order_table_with_empty_concrete_part() -> None:
     # A super table defined after its sub-table (the "defining a super-table
     # afterward is ok" spec example) leaves an empty concrete `[x]` part.
@@ -655,6 +796,36 @@ def test_set_value_on_out_of_order_table_with_empty_concrete_part() -> None:
     assert doc["x"]["c"] == 3
     assert doc.as_string() == "[x.y.z.w]\n\n[x]\nc = 3\n"
     assert parse(doc.as_string()).unwrap() == {"x": {"y": {"z": {"w": {}}}, "c": 3}}
+
+
+@pytest.mark.parametrize("path", ["hooks.Stop", "hooks.events.Stop"])
+@pytest.mark.parametrize("count", [2, 3])
+def test_document_value_preserves_split_arrays_of_tables(path: str, count: int) -> None:
+    content = "".join(
+        f"[[{path}]]\nvalue = {i}\n[unrelated{i}]\nvalue = {i}\n" for i in range(count)
+    )
+    doc = parse(content)
+    expected: dict[str, Any] = {}
+    parent = expected
+    *parents, key = path.split(".")
+    for name in parents:
+        parent = parent.setdefault(name, {})
+    parent[key] = [{"value": i} for i in range(count)]
+    expected.update({f"unrelated{i}": {"value": i} for i in range(count)})
+
+    assert doc.unwrap() == expected
+    assert doc.value == expected
+    assert doc == expected
+    assert doc.as_string() == content
+
+
+def test_document_value_preserves_wrapped_array_items() -> None:
+    doc = parse("[a]\nvalues = [1, 2]\n[other]\nx = 3\n[a.child]\nx = 4\n")
+    original = doc["a"]["values"]
+    values = doc.value
+    assert values["a"]["values"] is original
+    assert values["a"]["values"] == [1, 2]
+    assert doc.value["a"]["values"] == [1, 2]
 
 
 def test_out_of_order_table_merges_aot_fragments() -> None:
@@ -720,6 +891,50 @@ z = 3
     assert list(hooks.keys()) == ["Stop", "state"]
     assert [t["matcher"] for t in hooks["Stop"]] == ["a", "b", "c"]
     assert hooks["state"]["z"] == 3
+
+
+@pytest.mark.parametrize("value", [4, "text", [1, 2], {"nested": 3}])
+@pytest.mark.parametrize("operation", ["delete", "pop"])
+def test_out_of_order_proxy_can_remove_new_key(value: Any, operation: str) -> None:
+    doc = parse("[a.b]\nx=1\n[other]\ny=2\n[a]\nexisting=3\n")
+    proxy = doc["a"]
+    proxy["new"] = value
+    assert proxy["new"] == value
+
+    if operation == "delete":
+        del proxy["new"]
+    else:
+        assert proxy.pop("new") == value
+
+    assert "new" not in proxy
+    assert "new" not in doc["a"]
+    assert parse(doc.as_string()).unwrap() == {
+        "a": {"b": {"x": 1}, "existing": 3},
+        "other": {"y": 2},
+    }
+
+
+@pytest.mark.parametrize(
+    ("initial", "replacement"),
+    [
+        (4, 5),
+        ({"old": 4}, {"new": 5}),
+        ({"old": 4}, 5),
+        (4, {"new": 5}),
+        ([{"old": 4}], 5),
+        (4, [{"new": 5}]),
+    ],
+)
+def test_out_of_order_proxy_can_replace_new_key(initial: Any, replacement: Any) -> None:
+    doc = parse("[a.b]\nx=1\n[other]\ny=2\n[a]\nexisting=3\n")
+    proxy = doc["a"]
+    proxy["new"] = initial
+    proxy["new"] = replacement
+    assert proxy["new"] == replacement
+    assert parse(doc.as_string()).unwrap() == {
+        "a": {"b": {"x": 1}, "existing": 3, "new": replacement},
+        "other": {"y": 2},
+    }
 
 
 def test_out_of_order_tables_are_still_dicts() -> None:
@@ -801,6 +1016,23 @@ a = "b"
 """
 
     assert expected == doc.as_string()
+
+
+def test_string_output_order_is_preserved_for_out_of_order_tables_separated_by_aot() -> (
+    None
+):
+    content = """[tool.poetry]
+name = "foo"
+
+[[plugins]]
+name = "bar"
+
+[tool.other]
+a = "b"
+"""
+
+    doc = parse(content)
+    assert doc.as_string() == content
 
 
 def test_remove_from_out_of_order_table() -> None:
@@ -1678,6 +1910,28 @@ d = 4
     )
 
 
+@pytest.mark.parametrize("replacement", [{"z": 1}, [{"z": 1}], 1])
+@pytest.mark.parametrize("remove_subtable", [False, True])
+@pytest.mark.parametrize("sibling_first", [False, True])
+def test_update_out_of_order_table_preserves_siblings(
+    replacement: Any, remove_subtable: bool, sibling_first: bool
+) -> None:
+    doc = parse("[y.y.b]\nc = 1\n[y]\nd = 1\n[y.b]\ne = 2\n[y.y]\n")
+    if remove_subtable:
+        doc["y"]["y"].pop("b")
+
+    table = doc["y"]
+    updates = {"y": replacement, "b": {"e": -0.5}}
+    if sibling_first:
+        updates = dict(reversed(updates.items()))
+    table.update(updates)
+
+    expected = {"y": {"y": replacement, "d": 1, "b": {"e": -0.5}}}
+    assert table.unwrap() == expected["y"]
+    assert doc.unwrap() == expected
+    assert parse(doc.as_string()).unwrap() == expected
+
+
 def test_parse_aot_without_ending_newline() -> None:
     content = '''\
 [[products]]
@@ -1773,3 +2027,109 @@ a.b = 1
     doc["z"] = 2
 
     assert doc.as_string() == "a.b = 1\nz = 2\n"
+
+
+def test_emptied_array_of_tables_renders_as_empty_array() -> None:
+    # https://github.com/python-poetry/tomlkit/issues/553
+    # An array of tables with no elements left has no `[[key]]` header to
+    # render, so it must fall back to the inline `key = []` form. Rendering
+    # nothing dropped the key entirely.
+    doc = parse("[[a]]\nx = 1\n")
+    doc["a"].pop()
+
+    assert doc.as_string() == "a = []\n"
+    assert parse(doc.as_string()) == {"a": []}
+
+
+def test_emptied_array_of_tables_is_hoisted_above_table_headers() -> None:
+    # https://github.com/python-poetry/tomlkit/issues/553
+    # TOML only reads bare key/value pairs before the first table header, so
+    # the inline fallback has to be emitted there rather than in body order.
+    # Left in place it would be parsed back as a key of the preceding table.
+    doc = parse("[t]\nq = 2\n\n[[a]]\nx = 1\n")
+    doc["a"].pop()
+
+    assert parse(doc.as_string()) == {"t": {"q": 2}, "a": []}
+    assert doc.as_string().index("a = []") < doc.as_string().index("[t]")
+
+
+def test_emptied_array_of_tables_keeps_preceding_scalars() -> None:
+    # https://github.com/python-poetry/tomlkit/issues/553
+    doc = parse("v = 9\n\n[[a]]\nx = 1\n")
+    doc["a"].pop()
+
+    assert parse(doc.as_string()) == {"v": 9, "a": []}
+
+
+def test_non_empty_array_of_tables_is_not_hoisted() -> None:
+    # https://github.com/python-poetry/tomlkit/issues/553
+    # Only emptied arrays of tables change form; ordinary ones must round-trip
+    # byte for byte.
+    content = "[t]\nq = 2\n\n[[a]]\nx = 1\n"
+
+    assert parse(content).as_string() == content
+
+
+@pytest.mark.parametrize(
+    ("content", "empty"),
+    [
+        # Nested directly under a table.
+        ("[t]\nq = 2\n\n[[t.a]]\nx = 1\n", lambda doc: doc["t"]["a"]),
+        # Nested under a table that also has a sibling sub-table after it.
+        ("[t]\n\n[[t.a]]\nx = 1\n\n[t.b]\ny = 3\n", lambda doc: doc["t"]["a"]),
+        # ... and before it, so the fallback has to move.
+        ("[t]\n\n[t.b]\ny = 3\n\n[[t.a]]\nx = 1\n", lambda doc: doc["t"]["a"]),
+        # Two levels down.
+        ("[t]\n\n[t.u]\n\n[[t.u.a]]\nx = 1\n", lambda doc: doc["t"]["u"]["a"]),
+        # Inside an element of another array of tables.
+        ("[[e]]\nn = 1\n\n[[e.a]]\nx = 1\n", lambda doc: doc["e"][0]["a"]),
+        # Parent table left implicit: there is no `[t]` header to make `a`
+        # bare, so the fallback has to keep the `t.` prefix.
+        ("[[t.a]]\nx = 1\n", lambda doc: doc["t"]["a"]),
+        # ... two levels of implicit parent.
+        ("[[t.u.a]]\nx = 1\n", lambda doc: doc["t"]["u"]["a"]),
+        # ... with an unrelated header before it, which the fallback must not
+        # be read into.
+        ("[x]\nq = 1\n\n[[t.a]]\nx = 1\n", lambda doc: doc["t"]["a"]),
+        # ... and with a sibling sub-table, so the implicit parent survives
+        # into the rendered output as a header of its own.
+        ("[x]\nq = 1\n\n[[t.a]]\nx = 1\n\n[t.b]\ny = 3\n", lambda doc: doc["t"]["a"]),
+        # Explicit grandparent, implicit parent: the fallback is relative to
+        # the nearest header, so it is `u.a`, not `t.u.a`.
+        ("[t]\n\n[[t.u.a]]\nx = 1\n", lambda doc: doc["t"]["u"]["a"]),
+        ("[t]\n\n[[t.u.a]]\nx = 1\n\n[t.u.b]\ny = 3\n", lambda doc: doc["t"]["u"]["a"]),
+        # Implicit parent inside an array-of-tables element.
+        ("[[e]]\nn = 1\n\n[[e.s.a]]\nx = 1\n", lambda doc: doc["e"][0]["s"]["a"]),
+    ],
+)
+def test_emptied_nested_array_of_tables_round_trips(content, empty) -> None:
+    # https://github.com/python-poetry/tomlkit/issues/553
+    # The inline fallback is a bare key/value pair emitted inside the scope its
+    # header named, so it must be written with the bare key. Carrying the
+    # header prefix over emitted `t.a = []` under `[t]`, which reads back as
+    # `t.t.a`.
+    doc = parse(content)
+    empty(doc).pop()
+
+    assert parse(doc.as_string()).unwrap() == doc.unwrap()
+
+
+def test_emptied_array_of_tables_under_implicit_parent_keeps_its_path() -> None:
+    # https://github.com/python-poetry/tomlkit/issues/553
+    # A super table emits no header, so it opens no scope for the fallback to
+    # be bare in. Dropping the prefix here moved the key to the root.
+    doc = parse("[[t.a]]\nx = 1\n")
+    doc["t"]["a"].pop()
+
+    assert doc.as_string() == "t.a = []\n"
+
+
+def test_emptied_array_of_tables_is_relative_to_the_nearest_header() -> None:
+    # https://github.com/python-poetry/tomlkit/issues/553
+    # `[t]` is emitted, `t.u` is not, so the fallback is written relative to
+    # `[t]`. Spelling it in full emitted `t.u.a = []` under `[t]`, which reads
+    # back as `t.t.u.a`.
+    doc = parse("[t]\n[[t.u.a]]\nx = 1\n")
+    doc["t"]["u"]["a"].pop()
+
+    assert doc.as_string() == "[t]\nu.a = []\n"
