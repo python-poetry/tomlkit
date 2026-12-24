@@ -7,7 +7,6 @@ import string
 from typing import Any
 from typing import Callable
 
-from tomlkit._compat import decode
 from tomlkit._utils import RFC_3339_LOOSE
 from tomlkit._utils import _escaped
 from tomlkit._utils import parse_rfc3339
@@ -73,6 +72,8 @@ _DATE_TAIL_STOP = frozenset("\t\n\r#,]}")
 # string loop. The single-line string-body fast-path stops its bulk scan at the
 # first delimiter / backslash / control char, then the main loop handles that
 # char with its existing branch (raising InvalidControlChar where needed).
+# The comment-body scan uses the same set: it stops at the line break (LF or
+# CR) or at the first control char that is invalid in a comment.
 _CTRL_SINGLE = frozenset(chr(c) for c in range(0x20) if c != CTRL_I) | {chr(CHR_DEL)}
 _SINGLE_LITERAL_STOP = _CTRL_SINGLE | {"'"}  # literal: only the closing quote
 _SINGLE_BASIC_STOP = _CTRL_SINGLE | {'"', "\\"}  # basic: quote or escape
@@ -102,7 +103,10 @@ class Parser:
 
     def __init__(self, string: str | bytes) -> None:
         # Input to parse
-        self._src = Source(decode(string))
+        if isinstance(string, bytes):
+            string = string.decode("utf-8")
+
+        self._src = Source(string)
 
         self._aot_stack: list[Key] = []
         self._nesting_depth = 0
@@ -314,13 +318,10 @@ class Parser:
                 self.inc()  # Skip #
 
                 # The comment itself
-                while not self.end() and self._current not in _NL:
-                    code = ord(self._current)
-                    if code == CHR_DEL or (code <= CTRL_CHAR_LIMIT and code != CTRL_I):
-                        raise self.parse_error(InvalidControlChar, code, "comments")
-
-                    if not self.inc():
-                        break
+                src = self._src
+                if src.advance_until(_CTRL_SINGLE) and src._current not in _NL:
+                    code = ord(src._current)
+                    raise self.parse_error(InvalidControlChar, code, "comments")
 
                 comment = self.extract()
                 self.mark()
@@ -548,15 +549,16 @@ class Parser:
                         dt = parse_rfc3339(raw)
                         assert isinstance(dt, datetime.date)
                         date = Date(dt.year, dt.month, dt.day, trivia, raw)
-                        self.mark()
-                        self._src.advance_until(_DATE_TAIL_STOP)
-
-                        time_raw = self.extract()
-                        time_part = time_raw.rstrip()
-                        trivia.comment_ws = time_raw[len(time_part) :]
+                        with self._state(save_marker=True, restore=True):
+                            self.mark()
+                            self._src.advance_until(_DATE_TAIL_STOP)
+                            time_part = self.extract().rstrip()
                         if not time_part:
                             return date
 
+                        # Consume only the time part: the whitespace after it
+                        # is left to the caller, like after any other value.
+                        self.inc_n(len(time_part))
                         dt = parse_rfc3339(raw + time_part)
                         assert isinstance(dt, datetime.datetime)
                         return DateTime(
@@ -749,7 +751,10 @@ class Parser:
             raw = raw[1:]
 
         if len(raw) > 1 and (
-            (raw.startswith("0") and not raw.startswith(("0.", "0o", "0x", "0b", "0e")))
+            (
+                raw.startswith("0")
+                and not raw.startswith(("0.", "0o", "0x", "0b", "0e", "0E"))
+            )
             or (sign and raw.startswith("."))
         ):
             return None
@@ -773,6 +778,16 @@ class Parser:
         clean = re.sub(f"(?i)(?<={digits})_(?={digits})", "", raw).lower()
 
         if "_" in clean:
+            return None
+
+        # int() and float() accept any Unicode decimal digit and strip whitespace
+        # (including ASCII \x0b / \x0c); TOML allows only ASCII digits with no
+        # whitespace inside a numeric token.
+        if not clean.isascii() or clean.strip() != clean:
+            return None
+
+        # Special float values must be lowercase in the original token.
+        if clean in ("inf", "nan") and raw != clean:
             return None
 
         if clean.endswith(".") or (
@@ -1123,7 +1138,10 @@ class Parser:
             if parsed:
                 _key, _val = parsed
                 if not self._merge_ws(_val, values):
-                    table.raw_append(_key, _val)
+                    try:
+                        table.raw_append(_key, _val)
+                    except Exception as e:
+                        raise self.parse_error(ParseError, str(e)) from e
             else:
                 if self._current == "[":
                     _, key_next = self._peek_table()
@@ -1131,7 +1149,10 @@ class Parser:
                     if self._is_child(full_key, key_next):
                         key_next, table_next = self._parse_table(full_key, table)
 
-                        table.raw_append(key_next, table_next)
+                        try:
+                            table.raw_append(key_next, table_next)
+                        except Exception as e:
+                            raise self.parse_error(ParseError, str(e)) from e
 
                         # Picking up any sibling
                         while not self.end():
@@ -1142,7 +1163,10 @@ class Parser:
 
                             key_next, table_next = self._parse_table(full_key, table)
 
-                            table.raw_append(key_next, table_next)
+                            try:
+                                table.raw_append(key_next, table_next)
+                            except Exception as e:
+                                raise self.parse_error(ParseError, str(e)) from e
 
                     break
                 else:
@@ -1150,7 +1174,10 @@ class Parser:
                         InternalParserError,
                         "_parse_item() returned None on a non-bracket character.",
                     )
-        table.value._validate_out_of_order_table()
+        try:
+            table.value._validate_out_of_order_table()
+        except Exception as e:
+            raise self.parse_error(ParseError, str(e)) from e
         if isinstance(result, Null):
             result = table
 

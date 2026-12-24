@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 from tomlkit._compat import decode
 from tomlkit._types import _CustomDict
 from tomlkit._utils import merge_dicts
+from tomlkit.exceptions import InvalidStringError
 from tomlkit.exceptions import KeyAlreadyPresent
 from tomlkit.exceptions import NonExistentKey
 from tomlkit.exceptions import TOMLKitError
@@ -23,13 +24,82 @@ from tomlkit.items import Item
 from tomlkit.items import Key
 from tomlkit.items import Null
 from tomlkit.items import SingleKey
+from tomlkit.items import String
+from tomlkit.items import StringType
 from tomlkit.items import Table
 from tomlkit.items import Trivia
 from tomlkit.items import Whitespace
 from tomlkit.items import item as _item
 
 
-_NOT_SET = object()
+def _is_empty_aot(item: Item) -> bool:
+    """Whether ``item`` is an array of tables with no elements left."""
+    return isinstance(item, AoT) and not item.body
+
+
+def _emits_header(key: Key, table: Table) -> bool:
+    """Whether rendering ``table`` under ``key`` emits a ``[header]`` line.
+
+    A super table normally renders as nothing but the path prefix of its
+    children, so it opens no scope of its own.
+    """
+    return (
+        not table.is_super_table()
+        or (
+            any(
+                not isinstance(v, (Table, AoT, Whitespace, Null))
+                for _, v in table.value.body
+            )
+            and not key.is_dotted()
+        )
+        or (
+            any(
+                k is not None and k.is_dotted()
+                for k, v in table.value.body
+                if isinstance(v, Table)
+            )
+            and not key.is_dotted()
+        )
+    )
+
+
+def _header_less_aots(
+    body: list[tuple[Key | None, Item]], prefix: str = ""
+) -> list[tuple[str, AoT]]:
+    """Every emptied array of tables reachable without crossing a header.
+
+    An emptied array of tables has no ``[[key]]`` header left to render, so it
+    falls back to the inline ``key = []`` form -- and TOML reads a bare
+    key/value pair into whichever table the closest preceding header opened.
+    So the fallbacks of a scope have to be written at the top of that scope,
+    with a key relative to it, and that includes the ones sitting inside super
+    tables, which emit no header to separate them.
+
+    Returns ``(dotted key, aot)`` pairs, keyed relative to the scope ``body``
+    belongs to.
+    """
+    found: list[tuple[str, AoT]] = []
+    for k, v in body:
+        if k is None:
+            continue
+        path = f"{prefix}.{k.as_string()}" if prefix else k.as_string()
+        if _is_empty_aot(v):
+            found.append((path, v))
+        elif isinstance(v, Table) and not _emits_header(k, v):
+            found.extend(_header_less_aots(v.value.body, path))
+    return found
+
+
+def _render_empty_aot(key: str, aot: AoT) -> str:
+    """Render an emptied array of tables as an inline empty array."""
+    return (
+        f"{aot.trivia.indent}"
+        f"{decode(key)}"
+        f" = []"
+        f"{aot.trivia.comment_ws}"
+        f"{decode(aot.trivia.comment)}"
+        f"{aot.trivia.trail or chr(10)}"
+    )
 
 
 class Container(_CustomDict):  # type: ignore[type-arg]
@@ -67,9 +137,13 @@ class Container(_CustomDict):  # type: ignore[type-arg]
         # rebuilds a SingleKey from the bare string on every key only to throw
         # it away. Out-of-order keys (a tuple index) still go through
         # OutOfOrderTableProxy so their validation (and fragment merge) runs
-        # exactly as before. _map iterates in the same insertion order as the
-        # old self.items().
-        for key, idx in self._map.items():
+        # exactly as before. _map is keyed for lookup, not ordered: replacing a
+        # value re-inserts its key and moves it last, so take the order from the
+        # body index, which is what dumps() and items() follow.
+        for key, idx in sorted(
+            self._map.items(),
+            key=lambda item: item[1][0] if isinstance(item[1], tuple) else item[1],
+        ):
             if isinstance(idx, tuple):
                 value: Any = OutOfOrderTableProxy(self, idx)
             else:
@@ -470,19 +544,26 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                 continue
 
             if k in current.value._map:
-                existing = current.value.item(k)
-                if isinstance(existing, (Table, AoT)) != isinstance(v, (Table, AoT)):
-                    raise KeyAlreadyPresent(k)
-                if k.is_dotted():
-                    raise TOMLKitError("Redefinition of an existing table")
-                if isinstance(existing, Table) and isinstance(v, Table):
-                    if not existing.is_super_table() and not v.is_super_table():
-                        # Both sides are concrete `[table]` definitions of the
-                        # same name; the table is declared twice.
+                idx = current.value._map[k]
+                indices = idx if isinstance(idx, tuple) else (idx,)
+                for i in indices:
+                    _, existing = current.value._body[i]
+                    if isinstance(existing, (Table, AoT)) != isinstance(
+                        v, (Table, AoT)
+                    ):
                         raise KeyAlreadyPresent(k)
-                    # One side is still an implicit/super table, so a duplicate
-                    # (if any) is nested deeper - keep checking the subtree.
-                    self._validate_table_candidate(existing, v)
+                    if k.is_dotted() and not (
+                        isinstance(existing, Table) and existing.is_super_table()
+                    ):
+                        raise TOMLKitError("Redefinition of an existing table")
+                    if isinstance(existing, Table) and isinstance(v, Table):
+                        if not existing.is_super_table() and not v.is_super_table():
+                            # Both sides are concrete `[table]` definitions of the
+                            # same name; the table is declared twice.
+                            raise KeyAlreadyPresent(k)
+                        # One side is still an implicit/super table, so a duplicate
+                        # (if any) is nested deeper - keep checking the subtree.
+                        self._validate_table_candidate(existing, v)
                 continue
 
             if not k.is_dotted():
@@ -514,7 +595,7 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             self._map[key] = len(self._body)
 
         self._body.append((key, item))
-        if item.is_table() and key is not None:
+        if isinstance(item, (Table, AoT)) and key is not None:
             self._table_keys.append(key)
 
         if key is not None:
@@ -560,53 +641,6 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             self._body[idx] = (None, Null())
 
         dict.__delitem__(self, key.key)
-
-        return self
-
-    def _insert_after(
-        self, key: Key | str, other_key: Key | str, item: Any
-    ) -> Container:
-        if key is None:
-            raise ValueError("Key cannot be null in insert_after()")
-
-        if key not in self:
-            raise NonExistentKey(key)
-
-        if not isinstance(key, Key):
-            key = SingleKey(key)
-
-        if not isinstance(other_key, Key):
-            other_key = SingleKey(other_key)
-
-        item = _item(item)
-
-        idx = self._map[key]
-        # Insert after the max index if there are many.
-        if isinstance(idx, tuple):
-            idx = max(idx)
-        current_item = self._body[idx][1]
-        if "\n" not in current_item.trivia.trail:
-            current_item.trivia.trail += "\n"
-
-        # Increment indices after the current index
-        for k, v in self._map.items():
-            if isinstance(v, tuple):
-                new_indices = []
-                for v_ in v:
-                    if v_ > idx:
-                        v_ = v_ + 1
-
-                    new_indices.append(v_)
-
-                self._map[k] = tuple(new_indices)
-            elif v > idx:
-                self._map[k] = v + 1
-
-        self._map[other_key] = idx + 1
-        self._body.insert(idx + 1, (other_key, item))
-
-        if key is not None:
-            dict.__setitem__(self, other_key.key, item.value)
 
         return self
 
@@ -659,11 +693,15 @@ class Container(_CustomDict):  # type: ignore[type-arg]
 
     def item(self, key: Key | str) -> Item | OutOfOrderTableProxy:
         """Get an item for the given key."""
-        if not isinstance(key, Key):
+        # SingleKey hashes and compares like its string, so a plain str can
+        # probe _map directly.
+        if type(key) is not str and not isinstance(key, Key):
             key = SingleKey(key)
 
-        idx = self._map.get(key)
+        idx = self._map.get(key)  # type: ignore[arg-type]
         if idx is None:
+            if isinstance(key, str):
+                key = SingleKey(key)
             raise NonExistentKey(key)
 
         if isinstance(idx, tuple):
@@ -683,8 +721,12 @@ class Container(_CustomDict):  # type: ignore[type-arg]
     def as_string(self) -> str:
         """Render as TOML string."""
         s = ""
+        for path, aot in _header_less_aots(self._body):
+            s += _render_empty_aot(path, aot)
         for k, v in self._body:
             if k is not None:
+                if _is_empty_aot(v):
+                    continue
                 if isinstance(v, Table):
                     if (
                         s.strip(" ")
@@ -719,24 +761,8 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             if prefix is not None:
                 _key = prefix + "." + _key
 
-        if (
-            not table.is_super_table()
-            or (
-                any(
-                    not isinstance(v, (Table, AoT, Whitespace, Null))
-                    for _, v in table.value.body
-                )
-                and not key.is_dotted()
-            )
-            or (
-                any(
-                    k is not None and k.is_dotted()
-                    for k, v in table.value.body
-                    if isinstance(v, Table)
-                )
-                and not key.is_dotted()
-            )
-        ):
+        header_emitted = _emits_header(key, table)
+        if header_emitted:
             open_, close = "[", "]"
             if table.is_aot_element():
                 open_, close = "[[", "]]"
@@ -757,8 +783,15 @@ class Container(_CustomDict):  # type: ignore[type-arg]
         elif table.trivia.indent == "\n":
             cur += table.trivia.indent
 
+        if header_emitted:
+            # A super table opens no scope, so its fallbacks belong to -- and
+            # were already written by -- the nearest enclosing header instead.
+            for path, aot in _header_less_aots(table.value.body):
+                cur += _render_empty_aot(path, aot)
         for k, v in table.value.body:
-            if isinstance(v, Table):
+            if k is not None and _is_empty_aot(v):
+                continue
+            elif isinstance(v, Table):
                 if (
                     cur.strip(" ")
                     and not cur.strip(" ").endswith("\n")
@@ -817,8 +850,12 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             f"{table.trivia.trail}"
         )
 
+        for path, aot in _header_less_aots(table.value.body):
+            cur += _render_empty_aot(path, aot)
         for k, v in table.value.body:
-            if isinstance(v, Table):
+            if k is not None and _is_empty_aot(v):
+                continue
+            elif isinstance(v, Table):
                 assert k is not None
                 if v.is_super_table():
                     if k.is_dotted():
@@ -871,16 +908,12 @@ class Container(_CustomDict):  # type: ignore[type-arg]
         return item
 
     def __contains__(self, key: object) -> bool:
-        # Native membership test. The inherited ``MutableMapping.__contains__``
-        # resolves the value via ``__getitem__``/``item()`` (and builds a
-        # ``NonExistentKey`` on every absent key) only to discard it. Resolve the
-        # key the same way ``item()`` does -- ``str`` becomes a ``SingleKey``
-        # (a non-str/non-``Key`` argument still raises ``TypeError``) -- then
-        # probe ``_map`` directly. For an out-of-order table the proxy is still
-        # built so its validation runs exactly as before.
-        if not isinstance(key, Key):
+        # Exact strings can probe _map directly. Other queries keep
+        # normalization, including its TypeError for invalid key types.
+        # Out-of-order tables must still validate their fragments.
+        if type(key) is not str and not isinstance(key, Key):
             key = SingleKey(key)  # type: ignore[arg-type]
-        idx = self._map.get(key)
+        idx = self._map.get(key)  # type: ignore[arg-type]
         if idx is None:
             return False
         if isinstance(idx, tuple):
@@ -888,14 +921,35 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             # if the validation cache covers exactly these fragments they
             # are already known to merge cleanly, so skip rebuilding the
             # proxy (which is linear in the number of fragments)
-            validated, _ = self._validation_cache.get(key, (0, None))
+            validated, _ = self._validation_cache.get(key, (0, None))  # type: ignore[arg-type]
             if not (self._parsed and validated == len(idx)):
                 OutOfOrderTableProxy(self, idx)
         return True
 
+    def _item_for_key(
+        self, key: Key | str, value: object, parent: Item | None = None
+    ) -> Item:
+        # Inspect plain strings before conversion, so an explicit String keeps
+        # the caller's chosen quoting style.
+        if isinstance(value, str) and not isinstance(value, String):
+            previous = self.get(key)
+            if isinstance(previous, String) and previous._t is StringType.SLL:
+                try:
+                    return String.from_raw(value, StringType.SLL)
+                except InvalidStringError:
+                    # Some values need the escaping provided by a basic string.
+                    pass
+        return _item(value, _parent=parent)
+
     def __setitem__(self, key: Key | str, value: Any) -> None:
         if key in self:
-            old_key = next(filter(lambda k: k == key, self._map))
+            # The body slot that _map points to holds the stored key.
+            idx = self._map[key]  # type: ignore[index]
+            if isinstance(idx, tuple):
+                idx = idx[0]
+            old_key = self._body[idx][0]
+            assert old_key is not None
+            value = self._item_for_key(key, value)
             self._replace(old_key, key, value)
         else:
             self.append(key, value)
@@ -1081,6 +1135,20 @@ class Container(_CustomDict):  # type: ignore[type-arg]
 
         return c
 
+    def __deepcopy__(self, memo: dict[int, Any]) -> Self:
+        c = self.__class__(self._parsed)
+        memo[id(self)] = c
+        c._body = [
+            (copy.deepcopy(k, memo), copy.deepcopy(v, memo)) for k, v in self._body
+        ]
+        c._map = copy.deepcopy(self._map, memo)
+        c._table_keys = copy.deepcopy(self._table_keys, memo)
+        c._out_of_order_keys = copy.deepcopy(self._out_of_order_keys, memo)
+        for k, v in dict.items(self):
+            dict.__setitem__(c, k, copy.deepcopy(v, memo))
+
+        return c
+
     def _previous_item_with_index(
         self, idx: int | None = None, ignore: tuple[type, ...] = (Null,)
     ) -> tuple[int, Item] | None:
@@ -1138,6 +1206,10 @@ class OutOfOrderTableProxy(_CustomDict):  # type: ignore[type-arg]
         self._internal_container = Container(True)
         self._tables: list[Table] = []
         self._tables_map: dict[Key, list[int]] = {}
+        # Set when this proxy is looked up through another proxy. Its tables
+        # then sit both in that proxy's merged container and in the parent's
+        # real tables, so removing one must update both.
+        self._parent: OutOfOrderTableProxy | None = None
 
         for i in indices:
             _, _item = self._container._body[i]
@@ -1218,7 +1290,10 @@ class OutOfOrderTableProxy(_CustomDict):  # type: ignore[type-arg]
         if key not in self._internal_container:
             raise NonExistentKey(key)
 
-        return self._internal_container[key]
+        value = self._internal_container[key]
+        if isinstance(value, OutOfOrderTableProxy):
+            value._parent = self
+        return value
 
     def __setitem__(self, key: Key | str, value: Any) -> None:
         from .items import item as _item_fn
@@ -1229,11 +1304,13 @@ class OutOfOrderTableProxy(_CustomDict):  # type: ignore[type-arg]
         _key: Key = key if isinstance(key, Key) else SingleKey(key)
 
         if _key in self._tables_map:
-            # Overwrite the first table and remove others
+            # Overwrite the first occurrence and remove this key from later parts.
             map_indices = self._tables_map[_key]
             while len(map_indices) > 1:
                 table = self._tables[map_indices.pop()]
-                self._remove_table(table)
+                del table[key]
+                if not table:
+                    self._remove_table(table)
             old_value = self._tables[map_indices[0]][key]
             if _is_table_or_aot(old_value) and not _is_table_or_aot(value):
                 # Remove the entry from the map and set value again.
@@ -1243,11 +1320,12 @@ class OutOfOrderTableProxy(_CustomDict):  # type: ignore[type-arg]
                 return
             self._tables[map_indices[0]][key] = value
         elif self._tables:
+            table_index = 0
             if not _is_table_or_aot(value):  # if the value is a plain value
-                for table in self._tables:
+                for i, table in enumerate(self._tables):
                     # find the first table that allows plain values
                     if any(not _is_table_or_aot(v) for _, v in table.items()):
-                        table[key] = value
+                        table_index = i
                         break
                 else:
                     # No part holds a plain value yet, so the chosen part must
@@ -1256,14 +1334,12 @@ class OutOfOrderTableProxy(_CustomDict):  # type: ignore[type-arg]
                     # turning a header-less super part concrete here would emit a
                     # second, duplicate header next to an existing concrete part
                     # and produce TOML that no longer parses.
-                    for table in self._tables:
+                    for i, table in enumerate(self._tables):
                         if not table.is_super_table():
-                            table[key] = value
+                            table_index = i
                             break
-                    else:
-                        self._tables[0][key] = value
-            else:
-                self._tables[0][key] = value
+            self._tables[table_index][key] = value
+            self._tables_map[_key] = [table_index]
         else:
             self._container[key] = value
 
@@ -1278,6 +1354,21 @@ class OutOfOrderTableProxy(_CustomDict):  # type: ignore[type-arg]
             if body_item[1] is table:
                 self._container._remove_at(idx)
                 break
+        if self._parent is not None:
+            # self._container is only the parent proxy's merged container,
+            # which is not rendered: remove the table from the parent's real
+            # table that holds it too.
+            self._parent._remove_child_table(table)
+
+    def _remove_child_table(self, table: Table) -> None:
+        """Remove table from the part of this proxy that holds it"""
+        for part in self._tables:
+            for idx, body_item in enumerate(part.value._body):
+                if body_item[1] is table:
+                    part.value._remove_at(idx)
+                    if not part and len(self._tables) > 1:
+                        self._remove_table(part)
+                    return
 
     def __delitem__(self, key: Key | str) -> None:
         _key: Key = key if isinstance(key, Key) else SingleKey(key)
@@ -1328,7 +1419,7 @@ def _equal_with_nan(left: Any, right: Any) -> bool:
     if isinstance(left, list) and isinstance(right, list):
         if len(left) != len(right):
             return False
-        return all(_equal_with_nan(l, r) for l, r in zip(left, right))  # noqa: B905, E741
+        return all(_equal_with_nan(l, r) for l, r in zip(left, right))  # noqa: E741
 
     if isinstance(left, float) and isinstance(right, float):
         if math.isnan(left) and math.isnan(right):

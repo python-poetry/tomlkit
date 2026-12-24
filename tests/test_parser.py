@@ -1,13 +1,18 @@
+import math
 import sys
 
 import pytest
 
+from tomlkit import dumps
+from tomlkit import parse
 from tomlkit.exceptions import EmptyTableNameError
 from tomlkit.exceptions import InternalParserError
+from tomlkit.exceptions import InvalidControlChar
 from tomlkit.exceptions import InvalidNumberError
 from tomlkit.exceptions import InvalidUnicodeValueError
 from tomlkit.exceptions import ParseError
 from tomlkit.exceptions import UnexpectedCharError
+from tomlkit.items import Float
 from tomlkit.items import Integer
 from tomlkit.items import StringType
 from tomlkit.parser import Parser
@@ -38,6 +43,29 @@ def test_parser_should_raise_an_error_for_empty_tables() -> None:
 
     assert e.value.line == 3
     assert e.value.col == 1
+
+
+@pytest.mark.parametrize("line_ending", ["\n", "\r\n"])
+def test_parser_reports_the_same_position_regardless_of_line_ending(
+    line_ending: str,
+) -> None:
+    content = line_ending.join(["a = 1", "b = 2", "c = @", "d = 4"]) + line_ending
+
+    with pytest.raises(UnexpectedCharError) as e:
+        Parser(content).parse()
+
+    assert e.value.line == 3
+    assert e.value.col == 4
+
+
+def test_parser_reports_the_right_position_for_mixed_line_endings() -> None:
+    content = "a = 1\r\nb = 2\nc = @\r\n"
+
+    with pytest.raises(UnexpectedCharError) as e:
+        Parser(content).parse()
+
+    assert e.value.line == 3
+    assert e.value.col == 4
 
 
 def test_parser_should_raise_an_error_if_equal_not_found() -> None:
@@ -143,6 +171,28 @@ def test_multiline_string_still_rejects_control_chars() -> None:
             Parser(content).parse()
 
 
+def test_comment_body_round_trips() -> None:
+    # The comment body is consumed by a bulk scan that stops at the line
+    # break or at an invalid control char. Comments with tabs, quotes and
+    # non-ASCII text must round-trip byte-for-byte, with LF and CRLF endings.
+    for comment in ("# plain", "#\ttab\tand # hash", "# é 中 😀 '\"", "#"):
+        for newline in ("\n", "\r\n", ""):
+            content = f"a = 1 {comment}{newline}{comment}{newline}"
+            assert Parser(content).parse().as_string() == content
+
+
+def test_comment_still_rejects_control_chars() -> None:
+    # The bulk scan must stop at the control chars that are invalid in a
+    # comment, so they are still rejected at their own position.
+    for bad in ("\x00", "\x0c", "\x1f", "\x7f"):
+        content = f"a = 1\n# ok{bad}bad\n"
+        with pytest.raises(InvalidControlChar) as e:
+            Parser(content).parse()
+
+        assert e.value.line == 2
+        assert e.value.col == 4
+
+
 @pytest.mark.parametrize(
     "content",
     [
@@ -235,3 +285,114 @@ def test_parser_rejects_overlong_decimal_integer() -> None:
     # the value just under the limit is still a normal integer
     value = Parser("a = " + "9" * 4300).parse()["a"]
     assert isinstance(value, Integer)
+
+
+def test_parser_accepts_uppercase_exponent_after_leading_zero() -> None:
+    # Both "e" and "E" are valid exponent markers. A leading-zero mantissa was
+    # only exempted from the "no leading zeros" rule for lowercase "0e", so
+    # "0E2" and its signed forms were wrongly rejected as an invalid number.
+    for raw in ("0E2", "0E+2", "0E-2", "+0E2", "-0E2"):
+        value = Parser(f"a = {raw}").parse()["a"]
+        assert isinstance(value, Float)
+        assert value == float(raw)
+
+
+@pytest.mark.parametrize("sign", ["", "+", "-"])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "Inf",
+        "iNf",
+        "inF",
+        "INf",
+        "InF",
+        "iNF",
+        "INF",
+        "Nan",
+        "nAn",
+        "naN",
+        "NAn",
+        "NaN",
+        "nAN",
+        "NAN",
+    ],
+)
+def test_parser_rejects_non_lowercase_special_floats(raw: str, sign: str) -> None:
+    with pytest.raises(ParseError):
+        parse(f"v = {sign}{raw}")
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("inf", math.inf),
+        ("+inf", math.inf),
+        ("-inf", -math.inf),
+        ("nan", math.nan),
+        ("+nan", math.nan),
+        ("-nan", math.nan),
+        ("0E2", 0.0),
+        ("+0E+2", 0.0),
+        ("-0E-2", -0.0),
+        ("1_2.3_4E+2", 1234.0),
+        ("0xDe_Ad", 0xDEAD),
+        ("0o7_5", 0o75),
+        ("0b1_0", 0b10),
+        ("1_000", 1000),
+    ],
+)
+def test_parser_preserves_valid_numeric_literals(raw: str, expected: float) -> None:
+    content = f"v = {raw}  # number\n"
+    document = parse(content)
+    value = document["v"]
+    assert isinstance(value, (Integer, Float))
+    if math.isnan(expected):
+        assert math.isnan(value)
+    else:
+        assert value == expected
+    assert dumps(document) == content
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "1\u0660",
+        "0x1\u0660",
+        "1.\u0660",
+        "1e\u0661",
+        "1\uff10",
+        "1_\u0660",
+    ],
+)
+def test_parser_rejects_non_ascii_digits_in_numbers(value: str) -> None:
+    with pytest.raises(ParseError):
+        parse(f"x = {value}\n")
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "a=1\x0b\n",
+        "a=1.5\x0c\n",
+        "a=0x1\x0b\n",
+        "a=0b1\x0b\n",
+        "a=0o7\x0c\n",
+        "a=+1\x0b\n",
+        "a=-1.5\x0c\n",
+        "a=1\x85\n",
+        "a=1\xa0\n",
+        "a=1\u2028",
+        "a=1\u2029",
+        "a=1\x0b\nb=2\n",
+        "a=[1\x0b]\n",
+        "a={b=1\x0c}\n",
+    ],
+)
+def test_parser_rejects_non_toml_whitespace_after_numbers(doc: str) -> None:
+    with pytest.raises(ParseError):
+        parse(doc)
+
+
+def test_parser_accepts_toml_whitespace_after_numbers() -> None:
+    assert parse("a=1 \t\r\n").unwrap() == {"a": 1}
+    assert parse("a=[ 1\t ]\n").unwrap() == {"a": [1]}
