@@ -2184,3 +2184,19 @@ def test_add_key_below_comment_at_top_of_file() -> None:
     doc["k"] = 1
 
     assert doc.as_string() == "\n# license\nk = 1\n\n# lamps\n[lamp]\nx = 1\n"
+
+
+def test_add_to_copied_table_leaves_original_unchanged() -> None:
+    content = "[tool.a]\nx = 1\n\n# build\n[build]\ny = 1\n"
+    doc = parse(content)
+    tool = doc["tool"].copy()
+    tool["b"] = {"z": 1}
+
+    assert doc.as_string() == content
+
+
+def test_add_sub_table_keeps_blank_line_when_next_comment_has_one() -> None:
+    doc = parse("[a]\nx = 1\n\n# note\n\n[b]\n")
+    doc["a"]["c"] = {"y": 1}
+
+    assert doc.as_string() == "[a]\nx = 1\n\n[a.c]\ny = 1\n\n# note\n\n[b]\n"

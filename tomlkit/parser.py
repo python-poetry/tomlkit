@@ -1093,6 +1093,7 @@ class Parser:
             is_super_table=False,
         )
 
+        parents: list[Table] = []
         if len(name_parts) > 1:
             if missing_table:
                 # Missing super table
@@ -1109,6 +1110,7 @@ class Parser:
                 )
 
             result = table
+            parents.append(table)
             key = name_parts[0]
 
             for i, _name in enumerate(name_parts[1:]):
@@ -1132,6 +1134,7 @@ class Parser:
                     table.raw_append(_name, child)
 
                 table = child
+                parents.append(table)
                 values = table.value
         else:
             if name_parts:
@@ -1179,6 +1182,19 @@ class Parser:
                         InternalParserError,
                         "_parse_item() returned None on a non-bracket character.",
                     )
+        if not self.end():
+            # Move the comments that lead the next header up to the outermost
+            # table that ends here, so adding to it finds them in its own body.
+            last = table.value.last_item()
+            if isinstance(last, AoT):
+                last = last.body[-1]
+            source = last if isinstance(last, Table) else table
+            ended = parents or [table]
+            depth = len(parent_name_parts) + 1
+            while len(ended) > 1 and tuple(key_next)[:depth] == tuple(full_key)[:depth]:
+                ended.pop(0)
+                depth += 1
+            ended[0].value._body += source.value._pop_next_table_comments()
         try:
             table.value._validate_out_of_order_table()
         except Exception as e:

@@ -311,9 +311,9 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             elif isinstance(item, Comment):
                 item._leads_table = set_apart
 
-    def _pop_next_table_comments(self) -> list[tuple[Key | None, Item]]:
-        """Take the marked comments, and the blank line above them, off the end."""
-        start = None
+    def _next_table_comments_start(self) -> int:
+        """Index of the marked comments at the end, with the blank line above them."""
+        start = len(self._body)
         for i in range(len(self._body) - 1, -1, -1):
             item = self._body[i][1]
             if isinstance(item, Comment) and item._leads_table:
@@ -321,16 +321,14 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             elif not isinstance(item, Whitespace):
                 break
 
-        if start is None:
-            last = self._body[-1][1] if self._body else None
-            if isinstance(last, AoT) and last.body:
-                last = last.body[-1]
-            return (
-                last.value._pop_next_table_comments() if isinstance(last, Table) else []
-            )
-
-        if start and isinstance(self._body[start - 1][1], Whitespace):
+        if 0 < start < len(self._body) and isinstance(
+            self._body[start - 1][1], Whitespace
+        ):
             start -= 1
+        return start
+
+    def _pop_next_table_comments(self) -> list[tuple[Key | None, Item]]:
+        start = self._next_table_comments_start()
         popped = self._body[start:]
         del self._body[start:]
         return popped
@@ -399,7 +397,9 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             assert isinstance(key, Key)
             item.name = key.key
 
-        prev = self._previous_item()
+        prev = self._previous_item(
+            None if self._parsed else self._next_table_comments_start()
+        )
         prev_ws = isinstance(prev, Whitespace) or ends_with_whitespace(prev)
         if isinstance(item, Table):
             if not self._parsed:
