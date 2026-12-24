@@ -119,12 +119,13 @@ def check_parse(source: str) -> tomlkit.TOMLDocument:
     return document
 
 
-def check_edit(document: Any, plain: dict[str, Any], edit: Edit) -> bool:
+def check_edit(source: str, document: Any, plain: dict[str, Any], edit: Edit) -> bool:
     """Make the edit on both and compare what is written with the plain dict.
 
     Returns whether the text still has every table: ``[a.b]`` alone leaves nothing to
-    write for ``a`` once ``b`` is deleted.
+    write for ``a`` once ``b`` is deleted. A table with a header in ``source`` has to stay.
     """
+    headers = re.findall(r"^\[+([\w.]+)\]", source, re.MULTILINE)
     apply(plain, edit)
     apply(document, edit)
     written = tomllib.loads(tomlkit.dumps(document))
@@ -138,6 +139,11 @@ def check_edit(document: Any, plain: dict[str, Any], edit: Edit) -> bool:
             for part in path[: length - 1]:
                 parent = parent[part]
             if not isinstance(path[length - 1], str) or parent[path[length - 1]] != {}:
+                break
+            if (
+                ".".join(part for part in path[:length] if isinstance(part, str))
+                in headers
+            ):
                 break
             del parent[path[length - 1]]
             if as_json(written) == as_json(expected):
@@ -208,7 +214,7 @@ def test_random_edits(dotted_keys: bool) -> None:
                     continue
                 edits.append(edit)
                 checked += 1
-                if not check_edit(document, plain, edit):
+                if not check_edit(source, document, plain, edit):
                     break
         except Exception as e:
             pytest.fail(f"seed {seed}: {e!r}\nedits: {edits}\ndocument:\n{source}")
@@ -233,6 +239,10 @@ KNOWN_BUGS: dict[str, tuple[str, Edit | None]] = {
     "emptied nested array of tables before its parent table (#690)": (
         "[[a.b]]\n[a]\n",
         ("delete", ("a", "b"), 0),
+    ),
+    "deleting a table also drops the header of its parent": (
+        "[a.c.d]\n[a]\n[a.c]\n",
+        ("delete", ("a",), "c"),
     ),
     "split array of tables is written back in another order": (
         "[[a]]\n[b]\n[a.c]\n",
@@ -270,7 +280,7 @@ def test_known_bugs(source: str, edit: Edit | None) -> None:
         document = check_parse(source)
     except Exception as e:
         pytest.fail(f"broken before the edit: {e!r}")  # not the expected failure
-    check_edit(document, tomllib.loads(source), edit)
+    check_edit(source, document, tomllib.loads(source), edit)
 
 
 @pytest.mark.xfail(raises=pytest.fail.Exception, reason="#745")
