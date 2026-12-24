@@ -171,6 +171,11 @@ def has_split_array_of_tables(source: str) -> bool:
     left: set[tuple[str, ...]] = set()
     for brackets, header in re.findall(r"^(\[+)([\w.]+)\]", source, re.MULTILINE):
         path = tuple(header.split("."))
+        if brackets == "[[":
+            # A new element starts its own nested arrays of tables.
+            below = {array for array in arrays if array[:-1][: len(path)] == path}
+            arrays -= below
+            left -= below
         inside = {array for array in arrays if path[: len(array)] == array}
         if inside & left:
             return True
