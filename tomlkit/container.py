@@ -858,9 +858,11 @@ class Container(_CustomDict):  # type: ignore[type-arg]
 
         scope_aots, empty_aots = _plan_empty_aots(table.value.body)
         newline_in_table_trivia = (
-            "\n" if "\n" not in table.trivia.trail and bool(scope_aots) else ""
+            "\n"
+            if "\n" not in table.trivia.trail
+            and (len(table.value) > 0 or bool(scope_aots))
+            else ""
         )
-
         cur += (
             f"{table.trivia.indent}"
             f"{open_}"
@@ -878,6 +880,12 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             if k is not None and _is_empty_aot(v):
                 continue
             elif isinstance(v, Table):
+                if (
+                    cur.strip(" ")
+                    and not cur.strip(" ").endswith("\n")
+                    and "\n" not in v.trivia.indent
+                ):
+                    cur += "\n"
                 assert k is not None
                 if v.is_super_table():
                     if k.is_dotted():
@@ -890,6 +898,12 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                 else:
                     cur += self._render_table(k, v, prefix=_key, empty_aots=empty_aots)
             elif isinstance(v, AoT):
+                if (
+                    cur.strip(" ")
+                    and not cur.strip(" ").endswith("\n")
+                    and "\n" not in v.trivia.indent
+                ):
+                    cur += "\n"
                 assert k is not None
                 cur += self._render_aot(k, v, prefix=_key)
             else:

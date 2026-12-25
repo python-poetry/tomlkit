@@ -17,6 +17,7 @@
 - Fix the whitespace after a local date, or a datetime written with a space separator, being dropped when the value is inside an array or inline table: `a = [ 2020-01-01 ]` was written back as `a = [ 2020-01-01]`, and a comment after the value ended up against it. ([#737](https://github.com/python-poetry/tomlkit/issues/737))
 - Fix a value appended to an array being written inside a comment when the array's last value shares its line with another value and is followed by a comment, as after `add_line(1, 2, comment="one")`. `append()`, `extend()` and `insert()` at the end wrote `1, 2, # one 3`, so the new value was lost when the document was read back, or the output was not valid TOML. The new value now starts on the next line, indented like the line before it, and so does a comment appended there.
 - Fix a key added after a dotted key with three or more parts being written on the same line when the document does not end with a newline: setting `z` on `a.b.c = 1` gave `a.b.c = 1z = 2`, and after a trailing comment the new key became part of the comment and was lost.
+- Fix a table appended to an array of tables being written on the last line of a document that does not end with a newline: appending to the array in `[[a]]` + `x = 1` gave `x = 1[[a]]`, which is not valid TOML, and after a comment the new table became part of the comment and was lost. A key or sub-table added to an array element that ends right after its header is now written on its own line too.
 
 ## [0.15.3] - 2026-11-24
 

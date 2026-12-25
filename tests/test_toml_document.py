@@ -1825,6 +1825,39 @@ def test_update_out_of_order_table_preserves_siblings(
     assert parse(doc.as_string()).unwrap() == expected
 
 
+@pytest.mark.parametrize(
+    "last_line", ["x = 1", "x = 1 # comment", "x = 1\n# comment", "[a.b]", "[[a.b]]"]
+)
+def test_append_to_aot_without_ending_newline(last_line: str) -> None:
+    content = "[[a]]\n" + last_line
+    doc = parse(content)
+    assert doc.as_string() == content
+
+    doc["a"].append({"y": 2})
+
+    assert doc.as_string() == content + "\n[[a]]\ny = 2\n"
+    assert parse(doc.as_string()).unwrap() == doc.unwrap()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (1, "[[a]]\nb = 1\n"),
+        ({"c": 1}, "[[a]]\n[a.b]\nc = 1\n"),
+        ([{"c": 1}], "[[a]]\n[[a.b]]\nc = 1\n"),
+    ],
+)
+def test_add_to_empty_aot_element_without_ending_newline(
+    value: Any, expected: str
+) -> None:
+    doc = parse("[[a]]")
+
+    doc["a"][0]["b"] = value
+
+    assert doc.as_string() == expected
+    assert parse(expected).unwrap() == doc.unwrap()
+
+
 def test_parse_aot_without_ending_newline() -> None:
     content = '''\
 [[products]]
