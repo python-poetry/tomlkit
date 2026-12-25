@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Fix nested tables and arrays of tables under a dotted key losing their enclosing parent prefix when rendered, so a subtable that was written as `[a.c]` inside `[t]` is written as `[t.a.c]`. ([#557](https://github.com/python-poetry/tomlkit/issues/557), [#758](https://github.com/python-poetry/tomlkit/pull/758))
 - `item()` and `dumps()` now write the underlying characters of a `str` subclass instead of calling its `__str__` method, so `str`-based `Enum` members and custom string wrappers round-trip again instead of being serialized as e.g. `"Color.RED"` or producing invalid TOML. This was a regression from the single-pass escaping added in 0.15.3. ([#725](https://github.com/python-poetry/tomlkit/issues/725))
 - The parser now rejects numbers with non-ASCII digits, such as `1٠` or `1０`. Previously `int()` and `float()` converted them, so an invalid document parsed to a wrong value. ([#728](https://github.com/python-poetry/tomlkit/pull/728))
 - Fix a key added to a parsed inline table with a single entry (or none) being written after a bare `,`: setting `c` on `a = {b = 1}` gave `a = {b = 1,c = 2}`. It now gives `a = {b = 1, c = 2}`, as it already did for tables with two or more entries. A dict appended to an array is written the same way.
