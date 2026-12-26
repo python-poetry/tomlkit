@@ -1878,15 +1878,23 @@ class Array(Item, _CustomList):  # type: ignore[type-arg]
                 # 2) the array is multiline
                 comma = last_item.comma
             comma_in_indent = indent is not None and "," in indent.s
-            if (
-                last_item.comma is None
-                and not isinstance(last_item.value, Null)
-                and not comma_in_indent
-            ):
-                # Add comma to the last item to separate it from the following
-                # items, unless the new item's indent already starts with a
-                # comma (comma-first style).
-                last_item.comma = Whitespace(",")
+            if not comma_in_indent:
+                # Add comma to the preceding value to separate it from the
+                # following items, unless the new item's indent already starts
+                # with a comma (comma-first style). Look past comments only
+                # for a new value: a comment needs no separator.
+                for group in reversed(self._value[:idx]):
+                    if group.comma is not None:
+                        break
+                    if group.value is not None and not isinstance(
+                        group.value, (Comment, Null)
+                    ):
+                        group.comma = Whitespace(",")
+                        break
+                    if isinstance(it, (Comment, Whitespace)) or (
+                        group.indent is not None and "," in group.indent.s
+                    ):
+                        break
         if indent is not None and "," in indent.s:
             # Comma-first style: the item that will follow the new one brings
             # its own leading comma, so the new item must not add a trailing
