@@ -251,6 +251,19 @@ class Parser:
 
         return parent_parts == child_parts[: len(parent_parts)]
 
+    def _require_crlf(self, context: str) -> None:
+        if self._idx + 1 >= len(self._src) or self._src[self._idx + 1] != "\n":
+            raise self.parse_error(InvalidControlChar, CTRL_M, context)
+
+    def _consume_whitespace(self) -> str:
+        mark = self._idx
+        while not self.end() and self._current in _WS:
+            if self._current == "\r":
+                self._require_crlf("documents")
+                self.inc()
+            self.inc()
+        return self._src[mark : self._idx]
+
     def _parse_item(self) -> tuple[Key | None, Item] | None:
         """
         Attempts to parse the next item and returns it, along with its key
@@ -319,9 +332,12 @@ class Parser:
 
                 # The comment itself
                 src = self._src
-                if src.advance_until(_CTRL_SINGLE) and src._current not in _NL:
-                    code = ord(src._current)
-                    raise self.parse_error(InvalidControlChar, code, "comments")
+                if src.advance_until(_CTRL_SINGLE):
+                    if src._current not in _NL:
+                        code = ord(src._current)
+                        raise self.parse_error(InvalidControlChar, code, "comments")
+                    if src._current == "\r":
+                        self._require_crlf("comments")
 
                 comment = self.extract()
                 self.mark()
@@ -640,9 +656,7 @@ class Parser:
         prev_value = None
         while True:
             # consume whitespace
-            mark = self._idx
-            self.consume(" \t\n\r")
-            indent = self._src[mark : self._idx]
+            indent = self._consume_whitespace()
             newline = _NL & set(indent)
             if newline:
                 elems.append(Whitespace(indent))
@@ -708,9 +722,7 @@ class Parser:
         while True:
             while True:
                 # consume whitespace and newlines
-                mark = self._idx
-                self.consume(" \t\n\r")
-                raw = self._src[mark : self._idx]
+                raw = self._consume_whitespace()
                 if raw:
                     elems.add(Whitespace(raw))
 
@@ -831,6 +843,8 @@ class Parser:
             #     world"""
             tmp = ""
             while self._current in _WS:
+                if self._current == "\r":
+                    self._require_crlf("strings")
                 tmp += self._current
                 # consume the whitespace, EOF here is an issue
                 # (middle of string)
