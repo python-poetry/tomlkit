@@ -323,6 +323,8 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             # appended during parsing, so a count prefix stays valid; any
             # other mutation clears the cache.
             validated, temp = self._validation_cache.get(key, (0, None))
+            if validated == len(current_idx):
+                return
             if validated > len(current_idx):
                 validated, temp = 0, None
             try:
@@ -400,7 +402,11 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                     return self
                 elif isinstance(current, AoT):
                     if not item.is_aot_element():
-                        if item.is_super_table() and len(current.body):
+                        if (
+                            item.is_super_table()
+                            and not key.is_dotted()
+                            and len(current.body)
+                        ):
                             # A sub-table header such as `[fruit.apple.texture]`
                             # appearing after the array `[[fruit]]` (possibly with
                             # unrelated tables in between) extends the last element
@@ -417,6 +423,7 @@ class Container(_CustomDict):  # type: ignore[type-arg]
 
                     return self
                 elif current.is_super_table():
+                    self._validate_earlier_fragments(current_idx, key, item)
                     if item.is_super_table():
                         # We need to merge both super tables
                         if (
@@ -450,6 +457,23 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                         # Mutating in place is O(1) per merge. The defensive copy
                         # that protected the out-of-order validation pass has been
                         # moved into OutOfOrderTableProxy (its only consumer).
+                        if isinstance(current_idx, tuple):
+                            cached = self._validation_cache.get(key)
+                            if cached is not None and cached[0] == len(current_idx):
+                                # `current` is already merged into the cached
+                                # validation container of this out-of-order key;
+                                # merge the new part there too, or later fragments
+                                # would be validated against a stale copy.
+                                try:
+                                    OutOfOrderTableProxy._merge_table(cached[1], item)
+                                except Exception:
+                                    self._validation_cache.pop(key, None)
+                                    raise
+                            elif validate:
+                                for k, v in item.value.body:
+                                    current.append(k, v)
+                                self._validate_out_of_order_table(key)
+                                return self
                         for k, v in item.value.body:
                             current.append(k, v)
 
@@ -467,6 +491,9 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                         self._validate_table_candidate(current, item)
                 elif not item.is_super_table():
                     raise KeyAlreadyPresent(key)
+                elif key.is_dotted():
+                    # A dotted key cannot extend a concrete `[table]` header.
+                    raise TOMLKitError("Redefinition of an existing table")
                 else:
                     # An existing concrete table (current) is being extended by
                     # a super-table (item) — e.g. [a] b=1 then [a.b] c=2 out of
@@ -539,6 +566,34 @@ class Container(_CustomDict):  # type: ignore[type-arg]
         if validate and key is not None:
             self._validate_out_of_order_table(key)
         return self
+
+    def _validate_earlier_fragments(
+        self, idx: int | tuple[int, ...], key: Key, candidate: Table
+    ) -> None:
+        # `append` compares a concrete `[table]` or a dotted-key table with the
+        # last fragment of an out-of-order table only; check earlier fragments
+        # too so e.g. `[a] [q] [a.b.c] [a]` or `[a.b] [q] [a.b.c] [a] b.d = 1`
+        # cannot slip past an intervening super-table fragment.
+        if not isinstance(idx, tuple):
+            return
+        if not candidate.is_super_table():
+            for i in idx[:-1]:
+                k, fragment = self._body[i]
+                if isinstance(fragment, Table) and (
+                    not fragment.is_super_table() or (k is not None and k.is_dotted())
+                ):
+                    raise KeyAlreadyPresent(k)
+        elif key.is_dotted():
+            last_key = self._body[idx[-1]][0]
+            if last_key is not None and last_key.is_dotted():
+                # Earlier fragments were already checked when the previous
+                # dotted-key fragment was appended; avoids O(n^2) on many
+                # sibling dotted keys (e.g. `a.k0 = 1`, `a.k1 = 1`, ...).
+                return
+            for i in idx[:-1]:
+                _, fragment = self._body[i]
+                if isinstance(fragment, Table) and not fragment.is_super_table():
+                    raise TOMLKitError("Redefinition of an existing table")
 
     def _validate_table_candidate(self, current: Table, candidate: Table) -> None:
         for k, v in candidate.value.body:
@@ -1194,6 +1249,15 @@ class Container(_CustomDict):  # type: ignore[type-arg]
 
 class OutOfOrderTableProxy(_CustomDict):  # type: ignore[type-arg]
     @staticmethod
+    def _merge_table(temp: Container, table: Table) -> None:
+        for k, v in table.value.body:
+            if k is None:
+                continue
+            if isinstance(v, (Table, AoT)):
+                v = copy.deepcopy(v)
+            temp.append(k, v, validate=True)
+
+    @staticmethod
     def validate(
         container: Container,
         indices: tuple[int, ...],
@@ -1201,7 +1265,7 @@ class OutOfOrderTableProxy(_CustomDict):  # type: ignore[type-arg]
     ) -> Container:
         """Validate out of order tables in the given container"""
         # Append all items to a temp container to see if there is any error.
-        # We deep-copy each value before appending: appending a super table
+        # We deep-copy each Table/AoT before appending: appending a super table
         # merges it in place into a matching one already in temp_container, and
         # those values are the live subtables of `container`. Without the copy
         # the merge would mutate the caller's tables (and corrupt a later
@@ -1216,10 +1280,8 @@ class OutOfOrderTableProxy(_CustomDict):  # type: ignore[type-arg]
             _, item = container._body[i]
 
             if isinstance(item, Table):
-                for k, v in item.value.body:
-                    temp_container.append(k, copy.deepcopy(v), validate=True)
+                OutOfOrderTableProxy._merge_table(temp_container, item)
 
-        temp_container._validate_out_of_order_table()
         return temp_container
 
     def __init__(self, container: Container, indices: tuple[int, ...]) -> None:
