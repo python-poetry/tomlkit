@@ -2195,6 +2195,15 @@ def test_add_to_copied_table_leaves_original_unchanged() -> None:
     assert doc.as_string() == content
 
 
+def test_rebuild_document_from_body_keeps_comments_in_order() -> None:
+    content = "k = 1\n\n# one\n# two\n\n[b]\ny = 1\n"
+    doc = tomlkit.document()
+    for key, value in parse(content).body:
+        doc.append(key, value)
+
+    assert doc.as_string() == content
+
+
 def test_add_sub_table_keeps_blank_line_when_next_comment_has_one() -> None:
     doc = parse("[a]\nx = 1\n\n# note\n\n[b]\n")
     doc["a"]["c"] = {"y": 1}

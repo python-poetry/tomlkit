@@ -389,6 +389,10 @@ class Container(_CustomDict):  # type: ignore[type-arg]
         if not isinstance(item, Item):
             item = _item(item)
 
+        if isinstance(item, Comment) and item._leads_table and not self._parsed:
+            # copied from a parsed table: no header follows it here
+            item = Comment(item.trivia)
+
         if key is not None and key.is_multi():
             self._handle_dotted_key(key, item)
             return self
