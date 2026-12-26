@@ -2098,3 +2098,114 @@ def test_emptied_aot_before_out_of_order_super_table_round_trips(
 
     out = doc.as_string()
     assert parse(out).unwrap() == doc.unwrap()
+
+
+def test_add_to_table_keeps_comments_of_next_table() -> None:
+    doc = parse(
+        """[table]
+material = "wood"
+
+# [chair]
+# material = "metal"
+
+# this table describes lamps
+[lamp]
+type = "rgb"
+"""
+    )
+    doc["table"]["extendable"] = True
+    doc["table"]["size"] = {"width": 1}
+
+    assert (
+        doc.as_string()
+        == """[table]
+material = "wood"
+extendable = true
+
+[table.size]
+width = 1
+
+# [chair]
+# material = "metal"
+
+# this table describes lamps
+[lamp]
+type = "rgb"
+"""
+    )
+
+
+def test_add_sub_tables_to_aot_element_keeps_comment_of_next_element() -> None:
+    doc = parse(
+        """## POST
+[[routes]]
+method = "POST"
+
+## GET
+[[routes]]
+method = "GET"
+"""
+    )
+    doc["routes"][0]["rate_limit"] = {"enabled": True}
+    doc = parse(doc.as_string())
+    doc["routes"][0]["cache"] = {"enabled": False}
+
+    assert (
+        doc.as_string()
+        == """## POST
+[[routes]]
+method = "POST"
+
+[routes.rate_limit]
+enabled = true
+
+[routes.cache]
+enabled = false
+
+## GET
+[[routes]]
+method = "GET"
+"""
+    )
+
+
+def test_add_table_to_super_table_keeps_comment_of_next_table() -> None:
+    doc = parse("[tool.a]\nx = 1\n\n# build\n[build]\ny = 1\n")
+    doc["tool"]["b"] = {"z": 1}
+
+    assert (
+        doc.as_string()
+        == "[tool.a]\nx = 1\n\n[tool.b]\nz = 1\n\n# build\n[build]\ny = 1\n"
+    )
+
+
+def test_add_key_below_comment_at_top_of_file() -> None:
+    doc = parse("\n# license\n\n# lamps\n[lamp]\nx = 1\n")
+    doc["k"] = 1
+
+    assert doc.as_string() == "\n# license\nk = 1\n\n# lamps\n[lamp]\nx = 1\n"
+
+
+def test_add_to_copied_table_leaves_original_unchanged() -> None:
+    content = "[tool.a]\nx = 1\n\n# build\n[build]\ny = 1\n"
+    doc = parse(content)
+    tool = doc["tool"].copy()
+    tool["b"] = {"z": 1}
+
+    assert doc.as_string() == content
+
+
+def test_rebuild_document_from_body_keeps_comments_in_order() -> None:
+    content = "k = 1\n\n# one\n# two\n\n[b]\ny = 1\n"
+    doc = tomlkit.document()
+    for key, value in parse(content).body:
+        doc.append(key, value)
+
+    assert doc.as_string() == content
+
+
+def test_add_sub_table_keeps_blank_line_when_next_comment_has_one() -> None:
+    doc = parse("[a]\nx = 1\n\n# note\n\n[b]\n")
+    doc["a"]["c"] = {"y": 1}
+
+    assert doc.as_string() == "[a]\nx = 1\n\n[a.c]\ny = 1\n\n# note\n\n[b]\n"
