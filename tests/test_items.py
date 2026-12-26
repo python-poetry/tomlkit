@@ -1722,6 +1722,20 @@ a = [
     assert parse(rendered).as_string() == rendered
 
 
+@pytest.mark.parametrize("separator", ["\n, ", "\n  ,\t", "\r\n  , ", "\n,\n  "])
+def test_insert_before_spaced_comma_first_value(separator: str) -> None:
+    source = f"a = [1 # one{separator}2]\n"
+    doc = parse(source)
+    doc["a"].insert(1, 99)
+
+    rendered = doc.as_string()
+    assert rendered == f"a = [1 # one{separator}99{separator}2]\n"
+    assert parse(rendered)["a"] == [1, 99, 2]
+
+    del doc["a"][1]
+    assert doc.as_string() == source
+
+
 def test_booleans_comparison() -> None:
     boolean = Bool(True, Trivia())
 
