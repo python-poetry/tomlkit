@@ -1874,6 +1874,27 @@ def test_add_key_after_dotted_inline_table_without_ending_newline() -> None:
     assert doc.as_string() == "[x]\na.b = {}\nc = 3\n"
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("a.b.c = 1", "a.b.c = 1\nz = 2\n"),
+        ("a.b.c = 1  # note", "a.b.c = 1  # note\nz = 2\n"),
+        ("a.b.c.d = {}", "a.b.c.d = {}\nz = 2\n"),
+        ("a.b.c = 1\n", "a.b.c = 1\nz = 2\n"),
+    ],
+)
+@pytest.mark.parametrize("header", ["", "[x]\n"])
+def test_add_key_after_nested_dotted_key_without_ending_newline(
+    header: str, content: str, expected: str
+) -> None:
+    doc = parse(header + content)
+    table = doc["x"] if header else doc
+    table["z"] = 2
+
+    assert doc.as_string() == header + expected
+    assert parse(doc.as_string()) == doc
+
+
 def test_appending_to_super_table() -> None:
     content = """\
 [a.b]
@@ -2026,3 +2047,54 @@ def test_emptied_array_of_tables_is_relative_to_the_nearest_header() -> None:
     doc["t"]["u"]["a"].pop()
 
     assert doc.as_string() == "[t]\nu.a = []\n"
+
+
+@pytest.mark.parametrize(
+    ("content", "empty"),
+    [
+        # https://github.com/python-poetry/tomlkit/issues/690
+        # Super-table declared before concrete super-table `[a]`.
+        ("[[a.b.c]]\nx = 1\n\n[a]\ny = 1\n", lambda doc: doc["a"]["b"]["c"]),
+        # Concrete `[a]` extends `a.b` with a dotted key.
+        ("[[a.b.c]]\nx = 1\n\n[a]\nb.z = 1\n", lambda doc: doc["a"]["b"]["c"]),
+        # Intermediate `[a.b]` header declared later.
+        ("[[a.b.c]]\nx = 1\n\n[a.b]\nz = 1\n", lambda doc: doc["a"]["b"]["c"]),
+        # Both `[a]` and `[a.b]` declared later: must target deepest header `[a.b]`.
+        (
+            "[[a.b.c.d]]\nx = 1\n\n[a]\ny = 1\n\n[a.b]\nz = 1\n",
+            lambda doc: doc["a"]["b"]["c"]["d"],
+        ),
+        # Empty concrete `[a]` without trailing newline.
+        ("[[a.b.c]]\nx = 1\n\n[a]", lambda doc: doc["a"]["b"]["c"]),
+        # Unrelated table in between.
+        (
+            "[[a.b.c]]\nx = 1\n\n[other]\nk = 1\n\n[a]\ny = 1\n",
+            lambda doc: doc["a"]["b"]["c"],
+        ),
+        # Concrete `[a]` declared earlier, separated by an unrelated table.
+        (
+            "[a]\ny = 1\n\n[other]\nk = 1\n\n[[a.b.c]]\nx = 1\n",
+            lambda doc: doc["a"]["b"]["c"],
+        ),
+        # Quoted key on the out-of-order super-table.
+        ('[["a.b".c]]\nx = 1\n\n["a.b"]\ny = 1\n', lambda doc: doc["a.b"]["c"]),
+        # Nested inside another table `[x]`.
+        (
+            "[x]\n[[x.a.b.c]]\nx = 1\n\n[x.a]\ny = 1\n",
+            lambda doc: doc["x"]["a"]["b"]["c"],
+        ),
+        # Nested inside an element of an outer array of tables.
+        (
+            "[[e]]\nn = 1\n\n[[e.s.a]]\nx = 1\n\n[e.s]\nz = 2\n",
+            lambda doc: doc["e"][0]["s"]["a"],
+        ),
+    ],
+)
+def test_emptied_aot_before_out_of_order_super_table_round_trips(
+    content: str, empty: Any
+) -> None:
+    doc = parse(content)
+    empty(doc).pop()
+
+    out = doc.as_string()
+    assert parse(out).unwrap() == doc.unwrap()
