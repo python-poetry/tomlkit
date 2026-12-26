@@ -2026,3 +2026,54 @@ def test_emptied_array_of_tables_is_relative_to_the_nearest_header() -> None:
     doc["t"]["u"]["a"].pop()
 
     assert doc.as_string() == "[t]\nu.a = []\n"
+
+
+@pytest.mark.parametrize(
+    ("content", "empty"),
+    [
+        # https://github.com/python-poetry/tomlkit/issues/690
+        # Super-table declared before concrete super-table `[a]`.
+        ("[[a.b.c]]\nx = 1\n\n[a]\ny = 1\n", lambda doc: doc["a"]["b"]["c"]),
+        # Concrete `[a]` extends `a.b` with a dotted key.
+        ("[[a.b.c]]\nx = 1\n\n[a]\nb.z = 1\n", lambda doc: doc["a"]["b"]["c"]),
+        # Intermediate `[a.b]` header declared later.
+        ("[[a.b.c]]\nx = 1\n\n[a.b]\nz = 1\n", lambda doc: doc["a"]["b"]["c"]),
+        # Both `[a]` and `[a.b]` declared later: must target deepest header `[a.b]`.
+        (
+            "[[a.b.c.d]]\nx = 1\n\n[a]\ny = 1\n\n[a.b]\nz = 1\n",
+            lambda doc: doc["a"]["b"]["c"]["d"],
+        ),
+        # Empty concrete `[a]` without trailing newline.
+        ("[[a.b.c]]\nx = 1\n\n[a]", lambda doc: doc["a"]["b"]["c"]),
+        # Unrelated table in between.
+        (
+            "[[a.b.c]]\nx = 1\n\n[other]\nk = 1\n\n[a]\ny = 1\n",
+            lambda doc: doc["a"]["b"]["c"],
+        ),
+        # Concrete `[a]` declared earlier, separated by an unrelated table.
+        (
+            "[a]\ny = 1\n\n[other]\nk = 1\n\n[[a.b.c]]\nx = 1\n",
+            lambda doc: doc["a"]["b"]["c"],
+        ),
+        # Quoted key on the out-of-order super-table.
+        ('[["a.b".c]]\nx = 1\n\n["a.b"]\ny = 1\n', lambda doc: doc["a.b"]["c"]),
+        # Nested inside another table `[x]`.
+        (
+            "[x]\n[[x.a.b.c]]\nx = 1\n\n[x.a]\ny = 1\n",
+            lambda doc: doc["x"]["a"]["b"]["c"],
+        ),
+        # Nested inside an element of an outer array of tables.
+        (
+            "[[e]]\nn = 1\n\n[[e.s.a]]\nx = 1\n\n[e.s]\nz = 2\n",
+            lambda doc: doc["e"][0]["s"]["a"],
+        ),
+    ],
+)
+def test_emptied_aot_before_out_of_order_super_table_round_trips(
+    content: str, empty: Any
+) -> None:
+    doc = parse(content)
+    empty(doc).pop()
+
+    out = doc.as_string()
+    assert parse(out).unwrap() == doc.unwrap()

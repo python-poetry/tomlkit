@@ -63,31 +63,73 @@ def _emits_header(key: Key, table: Table) -> bool:
     )
 
 
-def _header_less_aots(
-    body: list[tuple[Key | None, Item]], prefix: str = ""
-) -> list[tuple[str, AoT]]:
-    """Every emptied array of tables reachable without crossing a header.
+def _key_parts(key: Key) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    if key.is_multi():
+        return tuple(sub.key for sub in key), tuple(sub.as_string() for sub in key)
+    return (key.key,), (key.as_string(),)
 
-    An emptied array of tables has no ``[[key]]`` header left to render, so it
-    falls back to the inline ``key = []`` form -- and TOML reads a bare
-    key/value pair into whichever table the closest preceding header opened.
-    So the fallbacks of a scope have to be written at the top of that scope,
-    with a key relative to it, and that includes the ones sitting inside super
-    tables, which emit no header to separate them.
 
-    Returns ``(dotted key, aot)`` pairs, keyed relative to the scope ``body``
-    belongs to.
-    """
-    found: list[tuple[str, AoT]] = []
-    for k, v in body:
+def _collect_empty_aots(
+    entries: list[tuple[Key | None, Item]],
+    key_path: tuple[str, ...],
+    raw_parts: tuple[str, ...],
+    header_tables: dict[tuple[str, ...], Table],
+    found: list[tuple[tuple[str, ...], tuple[str, ...], AoT]],
+) -> None:
+    for k, v in entries:
         if k is None:
             continue
-        path = f"{prefix}.{k.as_string()}" if prefix else k.as_string()
+        sub_keys, sub_raws = _key_parts(k)
+        next_keys = key_path + sub_keys
+        next_raws = raw_parts + sub_raws
         if _is_empty_aot(v):
-            found.append((path, v))
-        elif isinstance(v, Table) and not _emits_header(k, v):
-            found.extend(_header_less_aots(v.value.body, path))
-    return found
+            assert isinstance(v, AoT)
+            found.append((next_keys, next_raws, v))
+        elif isinstance(v, Table):
+            if _emits_header(k, v):
+                header_tables[next_keys] = v
+            _collect_empty_aots(
+                v.value.body, next_keys, next_raws, header_tables, found
+            )
+
+
+def _plan_empty_aots(
+    body: list[tuple[Key | None, Item]],
+) -> tuple[list[tuple[str, AoT]], dict[int, list[tuple[str, AoT]]]]:
+    """Collect emptied arrays of tables and route each to its deepest header.
+
+    An emptied array of tables has no ``[[key]]`` header left to render, so it
+    falls back to ``key = []`` inside the enclosing header scope. When a
+    table's fragments are split out of order across the container, a super
+    table fragment holding the emptied array may sit outside the header-emitting
+    fragment for a prefix of its path. Routing each fallback to the deepest
+    header-emitting table along its path avoids declaring an ancestor table
+    before its ``[header]`` appears.
+    """
+    header_tables: dict[tuple[str, ...], Table] = {}
+    found: list[tuple[tuple[str, ...], tuple[str, ...], AoT]] = []
+    _collect_empty_aots(body, (), (), header_tables, found)
+    if not found:
+        return [], {}
+
+    root_aots: list[tuple[str, AoT]] = []
+    by_table: dict[int, list[tuple[str, AoT]]] = {}
+    for key_path, raw_parts, aot in found:
+        target: Table | None = None
+        split_at = 0
+        for depth in range(len(key_path) - 1, 0, -1):
+            candidate = header_tables.get(key_path[:depth])
+            if candidate is not None:
+                target = candidate
+                split_at = depth
+                break
+        rel_key = ".".join(raw_parts[split_at:])
+        if target is None:
+            root_aots.append((rel_key, aot))
+        else:
+            by_table.setdefault(id(target), []).append((rel_key, aot))
+
+    return root_aots, by_table
 
 
 def _render_empty_aot(key: str, aot: AoT) -> str:
@@ -671,7 +713,8 @@ class Container(_CustomDict):  # type: ignore[type-arg]
     def as_string(self) -> str:
         """Render as TOML string."""
         s = ""
-        for path, aot in _header_less_aots(self._body):
+        root_aots, empty_aots = _plan_empty_aots(self._body)
+        for path, aot in root_aots:
             s += _render_empty_aot(path, aot)
         for k, v in self._body:
             if k is not None:
@@ -684,7 +727,7 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                         and "\n" not in v.trivia.indent
                     ):
                         s += "\n"
-                    s += self._render_table(k, v)
+                    s += self._render_table(k, v, empty_aots=empty_aots)
                 elif isinstance(v, AoT):
                     if (
                         s.strip(" ")
@@ -700,7 +743,13 @@ class Container(_CustomDict):  # type: ignore[type-arg]
 
         return s
 
-    def _render_table(self, key: Key, table: Table, prefix: str | None = None) -> str:
+    def _render_table(
+        self,
+        key: Key,
+        table: Table,
+        prefix: str | None = None,
+        empty_aots: dict[int, list[tuple[str, AoT]]] | None = None,
+    ) -> str:
         cur = ""
 
         if table.display_name is not None:
@@ -712,13 +761,21 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                 _key = prefix + "." + _key
 
         header_emitted = _emits_header(key, table)
+        if empty_aots is None:
+            scope_aots, empty_aots = _plan_empty_aots(table.value.body)
+        else:
+            scope_aots = empty_aots.get(id(table), [])
+
         if header_emitted:
             open_, close = "[", "]"
             if table.is_aot_element():
                 open_, close = "[[", "]]"
 
             newline_in_table_trivia = (
-                "\n" if "\n" not in table.trivia.trail and len(table.value) > 0 else ""
+                "\n"
+                if "\n" not in table.trivia.trail
+                and (len(table.value) > 0 or bool(scope_aots))
+                else ""
             )
             cur += (
                 f"{table.trivia.indent}"
@@ -730,14 +787,11 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                 f"{table.trivia.trail}"
                 f"{newline_in_table_trivia}"
             )
+            for path, aot in scope_aots:
+                cur += _render_empty_aot(path, aot)
         elif table.trivia.indent == "\n":
             cur += table.trivia.indent
 
-        if header_emitted:
-            # A super table opens no scope, so its fallbacks belong to -- and
-            # were already written by -- the nearest enclosing header instead.
-            for path, aot in _header_less_aots(table.value.body):
-                cur += _render_empty_aot(path, aot)
         for k, v in table.value.body:
             if k is not None and _is_empty_aot(v):
                 continue
@@ -752,11 +806,13 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                 if v.is_super_table():
                     if k.is_dotted() and not key.is_dotted():
                         # Dotted key inside table
-                        cur += self._render_table(k, v)
+                        cur += self._render_table(k, v, empty_aots=empty_aots)
                     else:
-                        cur += self._render_table(k, v, prefix=_key)
+                        cur += self._render_table(
+                            k, v, prefix=_key, empty_aots=empty_aots
+                        )
                 else:
-                    cur += self._render_table(k, v, prefix=_key)
+                    cur += self._render_table(k, v, prefix=_key, empty_aots=empty_aots)
             elif isinstance(v, AoT):
                 if (
                     cur.strip(" ")
@@ -790,6 +846,11 @@ class Container(_CustomDict):  # type: ignore[type-arg]
         _key = prefix or ""
         open_, close = "[[", "]]"
 
+        scope_aots, empty_aots = _plan_empty_aots(table.value.body)
+        newline_in_table_trivia = (
+            "\n" if "\n" not in table.trivia.trail and bool(scope_aots) else ""
+        )
+
         cur += (
             f"{table.trivia.indent}"
             f"{open_}"
@@ -798,9 +859,10 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             f"{table.trivia.comment_ws}"
             f"{decode(table.trivia.comment)}"
             f"{table.trivia.trail}"
+            f"{newline_in_table_trivia}"
         )
 
-        for path, aot in _header_less_aots(table.value.body):
+        for path, aot in scope_aots:
             cur += _render_empty_aot(path, aot)
         for k, v in table.value.body:
             if k is not None and _is_empty_aot(v):
@@ -810,11 +872,13 @@ class Container(_CustomDict):  # type: ignore[type-arg]
                 if v.is_super_table():
                     if k.is_dotted():
                         # Dotted key inside table
-                        cur += self._render_table(k, v)
+                        cur += self._render_table(k, v, empty_aots=empty_aots)
                     else:
-                        cur += self._render_table(k, v, prefix=_key)
+                        cur += self._render_table(
+                            k, v, prefix=_key, empty_aots=empty_aots
+                        )
                 else:
-                    cur += self._render_table(k, v, prefix=_key)
+                    cur += self._render_table(k, v, prefix=_key, empty_aots=empty_aots)
             elif isinstance(v, AoT):
                 assert k is not None
                 cur += self._render_aot(k, v, prefix=_key)
