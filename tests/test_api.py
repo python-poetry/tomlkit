@@ -427,6 +427,46 @@ def test_comment_apis_preserve_tabs_and_unicode() -> None:
     assert parse(rendered).unwrap() == {"value": 1, "values": [2]}
 
 
+@pytest.mark.parametrize("surrogate", ["\ud800", "\udfff", "before\udc00after"])
+def test_generated_text_rejects_unpaired_surrogates(surrogate: str) -> None:
+    """A lone surrogate is not a Unicode scalar and cannot be written as UTF-8.
+
+    The parser already rejects surrogate ``\\u`` escapes; the generation APIs
+    must not silently emit text that no UTF-8 writer can encode.
+    """
+    doc = parse("value = 1\nvalues = [1]\n")
+    original = doc.as_string()
+
+    with pytest.raises(ValueError, match="surrogate"):
+        dumps({"a": surrogate})
+    with pytest.raises(ValueError, match="surrogate"):
+        dumps({surrogate: 1})
+    with pytest.raises(ValueError, match="surrogate"):
+        tomlkit.string(surrogate)
+    with pytest.raises(ValueError, match="surrogate"):
+        tomlkit.string(surrogate, literal=True)
+    with pytest.raises(ValueError, match="surrogate"):
+        tomlkit.string(surrogate, multiline=True)
+    with pytest.raises(ValueError, match="surrogate"):
+        tomlkit.comment(surrogate)
+    with pytest.raises(ValueError, match="surrogate"):
+        doc["value"].comment(surrogate)
+    with pytest.raises(ValueError, match="surrogate"):
+        doc["values"].add_line(2, comment=surrogate)
+    with pytest.raises(ValueError, match="surrogate"):
+        doc["new"] = surrogate
+    with pytest.raises(ValueError, match="surrogate"):
+        doc[surrogate] = 1
+
+    assert doc.as_string() == original
+
+
+def test_generated_text_accepts_astral_plane_characters() -> None:
+    rendered = dumps({"emoji": "\U0001f600", "\U0001f600": 1})
+    assert parse(rendered).unwrap() == {"emoji": "\U0001f600", "\U0001f600": 1}
+    rendered.encode("utf-8")
+
+
 def test_array() -> None:
     a = tomlkit.array()
 

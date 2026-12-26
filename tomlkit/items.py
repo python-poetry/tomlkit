@@ -33,6 +33,7 @@ from tomlkit._types import _CustomList
 from tomlkit._utils import CONTROL_CHARS
 from tomlkit._utils import escape_string
 from tomlkit._utils import validate_comment
+from tomlkit._utils import validate_no_surrogates
 from tomlkit.exceptions import ConvertError
 from tomlkit.exceptions import InvalidStringError
 
@@ -603,6 +604,8 @@ class SingleKey(Key):
     ) -> None:
         if not isinstance(k, str):
             raise TypeError("Keys must be strings")
+
+        validate_no_surrogates(k, "Key")
 
         if t is None:
             if not k or not _BARE_KEY_CHARS.issuperset(k):
@@ -2530,6 +2533,7 @@ class String(str, Item):
         return self._new(result, original)
 
     def _new(self, result: str, original: str) -> String:
+        validate_no_surrogates(result, "String")
         return String(self._t, result, original, self._trivia.copy())
 
     def _getstate(self, protocol: int = 3) -> tuple[StringType, str, str, Trivia]:
@@ -2540,6 +2544,7 @@ class String(str, Item):
         cls, value: str, type_: StringType = StringType.SLB, escape: bool = True
     ) -> String:
         value = decode(value)
+        validate_no_surrogates(value, "String")
 
         invalid = type_.invalid_sequences
         # collapse CRLF line endings so only a lone CR trips the CR check
