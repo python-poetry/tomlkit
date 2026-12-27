@@ -356,23 +356,24 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             assert isinstance(key, Key)
             item.name = key.key
 
-        prev = self._previous_item()
-        prev_ws = isinstance(prev, Whitespace) or ends_with_whitespace(prev)
-        if isinstance(item, Table):
-            if not self._parsed:
+        if not self._parsed:
+            # Only edits need separating whitespace; parsed input keeps its own.
+            prev = self._previous_item()
+            prev_ws = isinstance(prev, Whitespace) or ends_with_whitespace(prev)
+            if isinstance(item, Table):
                 item.invalidate_display_name()
-            if (
-                self._body
-                and not (self._parsed or item.trivia.indent or prev_ws)
-                and key is not None
-                and not key.is_dotted()
-            ):
-                item.trivia.indent = "\n"
+                if (
+                    self._body
+                    and not (item.trivia.indent or prev_ws)
+                    and key is not None
+                    and not key.is_dotted()
+                ):
+                    item.trivia.indent = "\n"
 
-        if isinstance(item, AoT) and self._body and not self._parsed:
-            item.invalidate_display_name()
-            if item and not ("\n" in item[0].trivia.indent or prev_ws):
-                item[0].trivia.indent = "\n" + item[0].trivia.indent
+            if isinstance(item, AoT) and self._body:
+                item.invalidate_display_name()
+                if item and not ("\n" in item[0].trivia.indent or prev_ws):
+                    item[0].trivia.indent = "\n" + item[0].trivia.indent
 
         if key is not None and key in self:
             current_idx = self._map[key]
@@ -489,12 +490,11 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             else:
                 raise KeyAlreadyPresent(key)
 
-        is_table = isinstance(item, (Table, AoT))
         if (
             key is not None
             and self._body
             and not self._parsed
-            and (not is_table or key.is_dotted())
+            and (not isinstance(item, (Table, AoT)) or key.is_dotted())
         ):
             # If there is already at least one table in the current container
             # and the given item is not a table, we need to find the last
