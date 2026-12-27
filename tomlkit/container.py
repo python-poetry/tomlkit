@@ -266,6 +266,46 @@ class Container(_CustomDict):  # type: ignore[type-arg]
         self.append(name, table)
         return
 
+    def _next_non_null_item(self, start: int) -> Item | None:
+        for _, v in self._body[start:]:
+            if not isinstance(v, Null):
+                return v
+        return None
+
+    def _trail_table_separator_on(self, item: Item, before_index: int) -> None:
+        for i in range(before_index - 1, -1, -1):
+            previous = self._body[i][1]
+            if isinstance(previous, Null):
+                continue
+            if not isinstance(previous, Whitespace) and previous.trivia.trail.endswith(
+                "\n\n"
+            ):
+                previous.trivia.trail = previous.trivia.trail[:-1]
+            break
+
+        item.trivia.trail += "\n"
+
+    def _preserve_table_separator_on_remove(self, idx: int) -> None:
+        item = self._body[idx][1]
+        if isinstance(item, Whitespace) or not item.trivia.trail.endswith("\n\n"):
+            return
+
+        after_item = self._next_non_null_item(idx + 1)
+        if not (isinstance(after_item, Table) and "\n" not in after_item.trivia.indent):
+            return
+
+        for i in range(idx - 1, -1, -1):
+            prev_key, prev_item = self._body[i]
+            if isinstance(prev_item, Null):
+                continue
+            if (
+                prev_key is not None
+                and not isinstance(prev_item, (Whitespace, Table, AoT))
+                and not prev_item.trivia.trail.endswith("\n\n")
+            ):
+                prev_item.trivia.trail += "\n"
+            break
+
     def _get_last_index_before_table(self) -> int:
         last_index = -1
         for i, (k, v) in enumerate(self._body):
@@ -503,12 +543,19 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             last_index = self._get_last_index_before_table()
 
             if last_index < len(self._body):
-                after_item = self._body[last_index][1]
-                if not (
-                    isinstance(after_item, Whitespace)
-                    or "\n" in after_item.trivia.indent
-                ):
-                    after_item.trivia.indent = "\n" + after_item.trivia.indent
+                after_item = self._next_non_null_item(last_index)
+                if after_item is not None:
+                    if (
+                        not is_table
+                        and isinstance(after_item, Table)
+                        and "\n" not in after_item.trivia.indent
+                    ):
+                        self._trail_table_separator_on(item, before_index=last_index)
+                    elif not (
+                        isinstance(after_item, Whitespace)
+                        or "\n" in after_item.trivia.indent
+                    ):
+                        after_item.trivia.indent = "\n" + after_item.trivia.indent
                 return self._insert_at(last_index, key, item)
             else:
                 previous_item = self._body[-1][1]
@@ -610,6 +657,7 @@ class Container(_CustomDict):  # type: ignore[type-arg]
         if index is None:
             raise NonExistentKey(key)
         self._validation_cache.clear()
+        self._preserve_table_separator_on_remove(idx)
         self._body[idx] = (None, Null())
 
         if isinstance(index, tuple):
@@ -635,8 +683,10 @@ class Container(_CustomDict):  # type: ignore[type-arg]
         self._validation_cache.clear()
         if isinstance(idx, tuple):
             for i in idx:
+                self._preserve_table_separator_on_remove(i)
                 self._body[i] = (None, Null())
         else:
+            self._preserve_table_separator_on_remove(idx)
             self._body[idx] = (None, Null())
 
         dict.__delitem__(self, key.key)
