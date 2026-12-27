@@ -396,3 +396,57 @@ def test_parser_rejects_non_toml_whitespace_after_numbers(doc: str) -> None:
 def test_parser_accepts_toml_whitespace_after_numbers() -> None:
     assert parse("a=1 \t\r\n").unwrap() == {"a": 1}
     assert parse("a=[ 1\t ]\n").unwrap() == {"a": [1]}
+
+
+@pytest.mark.parametrize(
+    ("doc", "line", "col", "context"),
+    [
+        ("a = [\r1]\n", 1, 5, "documents"),
+        ("a = [1\r]\n", 1, 6, "documents"),
+        ("a = [1,\r2]\n", 1, 7, "documents"),
+        ("a = [\r\r\n1]\n", 1, 5, "documents"),
+        ("a = [\r\n\r1]\n", 2, 0, "documents"),
+        ("a = [\r", 1, 5, "documents"),
+        ("a = [ # comment\r1]\n", 1, 15, "comments"),
+        ("a = [ # comment\r]\n", 1, 15, "comments"),
+        ("a = [ # comment\r", 1, 15, "comments"),
+        ("a = [1, # comment\r\r\n]\n", 1, 17, "comments"),
+        ("a = {\rb = 1}\n", 1, 5, "documents"),
+        ("a = {b = 1\r}\n", 1, 10, "documents"),
+        ("a = {b = 1,\rc = 2}\n", 1, 11, "documents"),
+        ("a = {\r\r\nb = 1}\n", 1, 5, "documents"),
+        ("a = {\r\n\rb = 1}\n", 2, 0, "documents"),
+        ("a = { # comment\rb = 1}\n", 1, 15, "comments"),
+        ("a = { # comment\r}\n", 1, 15, "comments"),
+        ("a = {b = 1, # comment\r\r\n}\n", 1, 21, "comments"),
+        ('a = """\\\n\r"""', 2, 0, "strings"),
+        ('a = """\\\r\r\n"""', 1, 8, "strings"),
+        ('a = """\\\r\n\r"""', 2, 0, "strings"),
+        ('a = """\\ \r \n"""', 1, 9, "strings"),
+        ('a = """\\\n  \r"""', 2, 2, "strings"),
+        ('a = """\\\r"""', 1, 8, "strings"),
+    ],
+)
+def test_parser_rejects_bare_cr(doc: str, line: int, col: int, context: str) -> None:
+    with pytest.raises(InvalidControlChar) as exc:
+        parse(doc)
+
+    assert exc.value.line == line
+    assert exc.value.col == col
+    assert context in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("doc", "expected"),
+    [
+        ("a = [\r\n1, # comment\r\n2,\r\n]\r\n", {"a": [1, 2]}),
+        ("a = {\r\nb = 1, # comment\r\nc = 2,\r\n}\r\n", {"a": {"b": 1, "c": 2}}),
+        ('a = """foo\\\r\n  bar"""\r\n', {"a": "foobar"}),
+        ('a = """foo\\ \r\n\t\r\n  bar"""\r\n', {"a": "foobar"}),
+        ("a = 1 # eof comment", {"a": 1}),
+    ],
+)
+def test_parser_accepts_crlf_in_arrays_inline_tables_and_strings(
+    doc: str, expected: dict[str, object]
+) -> None:
+    assert parse(doc).unwrap() == expected
