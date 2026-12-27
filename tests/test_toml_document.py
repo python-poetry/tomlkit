@@ -1575,6 +1575,108 @@ def test_remove_item_from_super_table() -> None:
     assert doc.as_string() == dedent(expected)
 
 
+def test_pop_leaf_of_dotted_key_keeps_super_table_in_output() -> None:
+    content = "x.y.z = 1\n"
+    doc = parse(content)
+    doc["x"]["y"].pop("z")
+    expected = """\
+[x.y]
+"""
+    assert doc.as_string() == dedent(expected)
+    assert parse(doc.as_string()) == doc
+
+
+def test_pop_leaf_of_dotted_key_does_not_capture_following_root_keys() -> None:
+    # Review feedback on https://github.com/python-poetry/tomlkit/pull/590:
+    # The header of the emptied super table opens a table scope, so it has to
+    # be written after the root-level values that follow it; written before
+    # them, a reparse would read them into the emptied table.
+    doc = parse("x.y.z=1\nother=2\n")
+    doc["x"]["y"].pop("z")
+
+    assert doc.as_string() == "other=2\n[x.y]\n"
+    assert parse(doc.as_string()) == doc
+
+
+def test_delete_child_of_section_super_table_keeps_parent_header() -> None:
+    # Review feedback on https://github.com/python-poetry/tomlkit/pull/590:
+    # Same as the dotted-key case above, but for a super table created by a
+    # [a.b] header: deleting its last child leaves an empty table in the
+    # document, which must survive the round trip.
+    doc = parse("[a.b]\n")
+    del doc["a"]["b"]
+
+    assert doc.as_string() == "[a]\n"
+    assert parse(doc.as_string()) == doc
+
+    doc = parse("[a.b]\nk = 1\n")
+    del doc["a"]["b"]
+
+    assert doc.as_string() == "[a]\n"
+    assert parse(doc.as_string()) == doc
+
+
+def test_emptied_super_table_header_is_written_relative_to_its_scope() -> None:
+    # A super table opened no scope of its own, so an emptied one nested under
+    # a table must be written with its full path, not the inline path its
+    # dotted key renders with.
+    doc = parse("[t]\nx.y.z = 1\n")
+    doc["t"]["x"]["y"].pop("z")
+
+    assert doc.as_string() == "[t]\n[t.x.y]\n"
+    assert parse(doc.as_string()) == doc
+
+    doc = parse("[tbl]\nk = 3\n\nx.y.z = 1\n")
+    doc["tbl"]["x"]["y"].pop("z")
+
+    assert doc.as_string() == "[tbl]\nk = 3\n\n[tbl.x.y]\n"
+    assert parse(doc.as_string()) == doc
+
+
+def test_emptied_super_table_header_chain_and_mixed_dotted_key() -> None:
+    doc = parse("[p.q.r]\n")
+    del doc["p"]["q"]["r"]
+
+    assert doc.as_string() == "[p.q]\n"
+    assert parse(doc.as_string()) == doc
+
+    # The inline part of a dotted key keeps rendering in place; only the
+    # emptied branch moves to the end of its scope, with its full path.
+    doc = parse("[t]\nx.a.b = 1\nx.c.d = 2\n")
+    del doc["t"]["x"]["c"]["d"]
+
+    assert doc.as_string() == "[t]\nx.a.b = 1\n[t.x.c]\n"
+    assert parse(doc.as_string()) == doc
+
+
+def test_emptied_super_tables_are_written_after_last_root_value() -> None:
+    doc = parse("x.y.z = 1\nother = 2\np.q.r = 3\n")
+    doc["x"]["y"].pop("z")
+    doc["p"]["q"].pop("r")
+
+    assert doc.as_string() == "other = 2\n[x.y]\n[p.q]\n"
+    assert parse(doc.as_string()) == doc
+
+
+def test_emptied_super_table_inside_array_of_tables_element() -> None:
+    doc = parse("[[aot]]\nx.y.z = 1\n")
+    doc["aot"][0]["x"]["y"].pop("z")
+
+    assert doc.as_string() == "[[aot]]\n[aot.x.y]\n"
+    assert parse(doc.as_string()) == doc
+
+
+def test_overwritten_out_of_order_super_table_renders_no_extra_header() -> None:
+    # A key already rendered by another fragment (here the concrete [foo]
+    # table) gets no second header for its emptied fragment.
+    doc = parse("[foo.bar]\nopen = false\n\n[foo]\nx = 1\n")
+    doc["foo"]["bar"] = tomlkit.inline_table()
+    doc["foo"]["bar"]["open"] = True
+
+    assert doc.as_string() == "[foo]\nx = 1\nbar = {open = true}\n"
+    assert parse(doc.as_string()) == doc
+
+
 def test_nested_table_update_display_name() -> None:
     content = """\
     [parent]
@@ -1680,6 +1782,9 @@ name = "bar-a-c"
 """
     doc = parse(content)
     del doc["bar"]["a"]
+    # The bar parent still exists in the document as an empty table, so its
+    # header is kept in the output; it is written after the last root-level
+    # key/value pair so that it cannot capture any of them on reparse.
     assert (
         doc.as_string()
         == """\
@@ -1692,8 +1797,10 @@ name = "foo-a"
 [baz]
 name = "baz"
 
+[bar]
 """
     )
+    assert parse(doc.as_string()) == doc
 
 
 def test_overwrite_out_of_order_table_key() -> None:
