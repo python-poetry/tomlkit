@@ -16,6 +16,7 @@ from tomlkit import parse
 from tomlkit import ws
 from tomlkit._utils import _utc
 from tomlkit.api import document
+from tomlkit.container import OutOfOrderTableProxy
 from tomlkit.exceptions import NonExistentKey
 from tomlkit.exceptions import ParseError
 from tomlkit.exceptions import TOMLKitError
@@ -730,6 +731,123 @@ def test_valid_out_of_order_independent_tables() -> None:
     doc = parse("[a]\nx=1\n[zz]\n[a.b]\nc=1\n")
     assert doc.unwrap() == {"a": {"x": 1, "b": {"c": 1}}, "zz": {}}
     assert doc.as_string() == "[a]\nx=1\n[zz]\n[a.b]\nc=1\n"
+
+
+def test_valid_nested_out_of_order_table_after_unrelated_table() -> None:
+    content = "[a]\n[a.b.c]\n[a.b]\n[[zz]]\n[a.b.d]\n"
+    doc = parse(content)
+    assert doc.unwrap() == {"a": {"b": {"c": {}, "d": {}}}, "zz": [{}]}
+    assert doc.as_string() == content
+
+
+def test_valid_nested_out_of_order_table_with_multiple_fragments() -> None:
+    content = "[a]\n[a.b.c]\n[a.b]\nx=1\n[a.b.d.e]\n[[zz]]\n[a.b.f]\n"
+    doc = parse(content)
+    assert doc.unwrap() == {
+        "a": {"b": {"c": {}, "x": 1, "d": {"e": {}}, "f": {}}},
+        "zz": [{}],
+    }
+    assert doc.as_string() == content
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(
+            "[a.b.c]\n[a.b]\n[a]\n[a.b.d]\n[a.b]\n",
+            id="duplicate-concrete-table-across-fragments",
+        ),
+        pytest.param(
+            "[a]\n[a.b.c]\n[a.b]\n[q]\n[a.b.d]\n[a.b]\n",
+            id="duplicate-concrete-table-in-earlier-fragment",
+        ),
+        pytest.param(
+            "[a]\n[q]\n[a.b.c.e]\n[a.b]\n[a]\n[a.b.d]\n",
+            id="duplicate-concrete-parent-in-earlier-fragment",
+        ),
+        pytest.param(
+            "a.x=1\n[a.b.c]\n[a.b.d]\n[q]\n[a.b.d]\n",
+            id="duplicate-table-merged-into-validated-fragment",
+        ),
+        pytest.param(
+            "[a]\nb.c=1\n[q]\n[a.b.d]\n[a.b]\n",
+            id="dotted-key-table-redefined-by-header",
+        ),
+        pytest.param(
+            "[a.b]\n[q]\n[a.c]\n[a]\nb.f = 1\n",
+            id="dotted-key-redefines-concrete-table-in-earlier-fragment",
+        ),
+        pytest.param(
+            "[a.b]\n[q]\n[a.b.c]\n[a]\nb.f = 1\n",
+            id="dotted-key-redefines-concrete-table-before-super-fragment",
+        ),
+        pytest.param(
+            "[a.b.c]\n[q]\n[a.d]\n[a]\nb.c.e = 1\n",
+            id="nested-dotted-key-redefines-concrete-table-in-earlier-fragment",
+        ),
+        pytest.param(
+            "[[c.c]]\n[q]\n[c.b]\n[c]\nc.d = 1\n",
+            id="dotted-key-extends-aot-in-earlier-fragment",
+        ),
+    ],
+)
+def test_out_of_order_table_rejects_redefinition(content: str) -> None:
+    with pytest.raises(TOMLKitError):
+        parse(content)
+
+
+def test_valid_out_of_order_sub_table_of_dotted_key_table() -> None:
+    content = "[a]\nb.y=1\n[a.b.c]\n[q]\n[a.b.d]\n"
+    doc = parse(content)
+    assert doc.unwrap() == {"a": {"b": {"y": 1, "c": {}, "d": {}}}, "q": {}}
+    assert doc.as_string() == content
+
+
+def test_valid_out_of_order_super_table_extended_by_dotted_key_across_fragments() -> (
+    None
+):
+    content = "[a.b.c]\n[q]\n[a.d]\n[a]\nb.e = 1\n"
+    doc = parse(content)
+    assert doc.unwrap() == {"a": {"b": {"c": {}, "e": 1}, "d": {}}, "q": {}}
+    assert doc.as_string() == content
+
+
+def test_out_of_order_validation_is_linear_in_fragment_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    orig_validate = OutOfOrderTableProxy.validate
+    calls = 0
+
+    def counting_validate(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return orig_validate(*args, **kwargs)
+
+    monkeypatch.setattr(
+        OutOfOrderTableProxy, "validate", staticmethod(counting_validate)
+    )
+    n = 50
+    content = "".join(f"[x.s{i}]\n[q{i}]\n[x.s{i}.c]\n" for i in range(n))
+    doc = parse(content)
+    assert calls <= 2 * n
+    assert len(doc["x"]) == n
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        pytest.param("[a.b]", id="duplicate-concrete-parent"),
+        pytest.param("[a.b.c]", id="duplicate-child-in-first-fragment"),
+        pytest.param("[a.b.d.e]", id="duplicate-nested-child-in-later-fragment"),
+        pytest.param("[a.b.x]", id="scalar-redefined-as-table"),
+    ],
+)
+def test_nested_out_of_order_table_rejects_collisions(header: str) -> None:
+    prefix = "[a]\n[a.b.c]\n[a.b]\nx=1\n[a.b.d.e]\n[[zz]]\n"
+    # The existing fragments are valid; only the appended header collides.
+    assert parse(prefix).as_string() == prefix
+    with pytest.raises(ParseError):
+        parse(prefix + header + "\n")
 
 
 def test_valid_out_of_order_super_table_extended_by_dotted_key() -> None:
