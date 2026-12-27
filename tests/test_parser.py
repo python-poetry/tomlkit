@@ -396,3 +396,8 @@ def test_parser_rejects_non_toml_whitespace_after_numbers(doc: str) -> None:
 def test_parser_accepts_toml_whitespace_after_numbers() -> None:
     assert parse("a=1 \t\r\n").unwrap() == {"a": 1}
     assert parse("a=[ 1\t ]\n").unwrap() == {"a": [1]}
+
+
+def test_parser_rejects_non_ascii_digits_in_datetime() -> None:
+    with pytest.raises(ParseError):
+        parse("dt = 2\u06602\u0660-01-01T00:00:00Z\n")

@@ -16,30 +16,30 @@ from tomlkit._compat import decode
 
 RFC_3339_LOOSE = re.compile(
     "^"
-    r"(?P<date>(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2}))?"  # Date
+    r"(?P<date>(?P<year>[0-9]{4})-(?P<month>[0-9]{2})-(?P<day>[0-9]{2}))?"  # Date
     "("
     "(?P<sep>[Tt ])?"  # Separator
-    r"(?P<time>(?P<hour>\d{2}):(?P<minute>\d{2})(:(?P<second>\d{2})(\.(?P<fraction>[0-9]+))?)?)"  # Time
+    r"(?P<time>(?P<hour>[0-9]{2}):(?P<minute>[0-9]{2})(:(?P<second>[0-9]{2})(\.(?P<fraction>[0-9]+))?)?)"  # Time
     r"(?P<tz>([Zz])|([\+\-]([01][0-9]|2[0-3]):([0-5][0-9])))?"  # Timezone
     ")?"
-    "$"
+    r"\Z"
 )
 
 RFC_3339_DATETIME = re.compile(
     "^"
-    r"(?P<year>\d{4})-(?P<month>0[1-9]|1[012])-(?P<day>0[1-9]|[12][0-9]|3[01])"  # Date
+    r"(?P<year>[0-9]{4})-(?P<month>0[1-9]|1[012])-(?P<day>0[1-9]|[12][0-9]|3[01])"  # Date
     "[Tt ]"  # Separator
     r"(?P<hour>[01][0-9]|2[0-3]):(?P<minute>[0-5][0-9])"  # Time
     r"(:(?P<second>[0-5][0-9]|60)(\.(?P<fraction>[0-9]+))?)?"
     r"(?P<tz>([Zz])|([\+\-]([01][0-9]|2[0-3]):([0-5][0-9])))?"  # Timezone
-    "$"
+    r"\Z"
 )
 
-RFC_3339_DATE = re.compile("^([0-9]+)-(0[1-9]|1[012])-(0[1-9]|[12][0-9]|3[01])$")
+RFC_3339_DATE = re.compile(r"^([0-9]{4})-(0[1-9]|1[012])-(0[1-9]|[12][0-9]|3[01])\Z")
 
 RFC_3339_TIME = re.compile(
     r"^(?P<hour>[01][0-9]|2[0-3]):(?P<minute>[0-5][0-9])"
-    r"(:(?P<second>[0-5][0-9]|60)(\.(?P<fraction>[0-9]+))?)?$"
+    r"(:(?P<second>[0-5][0-9]|60)(\.(?P<fraction>[0-9]+))?)?\Z"
 )
 
 _utc = timezone(timedelta(), "UTC")

@@ -68,6 +68,26 @@ def test_parse_rfc3339_time(string: str, expected: Union[dt, date, time]) -> Non
     assert parse_rfc3339(string) == expected
 
 
+@pytest.mark.parametrize(
+    "string",
+    [
+        "\u0662\u0660\u0662\u0660-01-01T00:00:00Z",
+        "2\u06602\u0660-01-01T00:00:00Z",
+        "\u0662\u0660\u0662\u0660-01-01",
+        "\u0661\u0662:00:00",
+        "1-01-01",
+        "123-01-01",
+        "00001-01-01",
+        "2020-01-01\n",
+        "12:00:00\n",
+        "2020-01-01T00:00:00Z\n",
+    ],
+)
+def test_parse_rfc3339_rejects_invalid_strings(string: str) -> None:
+    with pytest.raises(ValueError, match="Invalid RFC 3339 string"):
+        parse_rfc3339(string)
+
+
 class _Color(str, Enum):
     RED = "red"
 

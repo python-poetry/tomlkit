@@ -363,6 +363,24 @@ def test_datetime() -> None:
         tomlkit.time("1979-05-13")
 
 
+@pytest.mark.parametrize(
+    "factory, raw",
+    [
+        (tomlkit.date, "1-01-01"),
+        (tomlkit.date, "00001-01-01"),
+        (tomlkit.date, "2020-01-01\n"),
+        (tomlkit.time, "12:00:00\n"),
+        (tomlkit.datetime, "\u0662\u0660\u0662\u0660-01-01T00:00:00Z"),
+        (tomlkit.datetime, "2020-01-01T00:00:00Z\n"),
+    ],
+)
+def test_temporal_factories_reject_invalid_rfc3339(
+    factory: Callable[[str], Any], raw: str
+) -> None:
+    with pytest.raises(ValueError, match="Invalid RFC 3339 string"):
+        factory(raw)
+
+
 def test_comment_single_line() -> None:
     doc = tomlkit.document()
     doc.add(tomlkit.comment("a comment"))

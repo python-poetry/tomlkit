@@ -5,6 +5,7 @@
 ### Changed
 
 - Speed up parsing of comments: the comment text is scanned in one pass up to the line break or the first invalid control character, instead of one character at a time. ([#723](https://github.com/python-poetry/tomlkit/pull/723))
+- `date()`, `time()`, and `datetime()` now raise `ValueError` on strings with non-ASCII digits, non-4-digit years, or trailing newlines instead of accepting invalid TOML dates/times. ([#756](https://github.com/python-poetry/tomlkit/pull/756))
 
 ### Fixed
 
