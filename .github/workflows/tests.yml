@@ -18,6 +18,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: [3.9, "3.10", 3.11, 3.12, 3.13, 3.14]
+        exclude:
+          - os: ubuntu-latest
+            python-version: 3.9
+        include:
+          # setup-python has no Python 3.9 build for Ubuntu 26.04.
+          - os: ubuntu-24.04
+            python-version: 3.9
 
     steps:
       - uses: actions/checkout@v6
@@ -43,7 +50,6 @@ jobs:
         shell: bash
         run: |
           poetry config virtualenvs.in-project true
-          poetry env use python
 
       - name: Set up cache
         uses: actions/cache@v5
@@ -59,7 +65,10 @@ jobs:
 
       - name: Install dependencies
         shell: bash
+        # Create the venv with the stdlib: the virtualenv release Poetry uses
+        # no longer creates Python 3.9 environments.
         run: |
+          [ -d .venv ] || python -m venv .venv
           poetry install
 
       - name: Run tests
