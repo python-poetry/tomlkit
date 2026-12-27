@@ -784,6 +784,11 @@ class Comment(Item):
     A comment literal.
     """
 
+    def __init__(self, trivia: Trivia, leads_table: bool = False) -> None:
+        super().__init__(trivia)
+        # parsed right above the header of the table that follows this container
+        self._leads_table = leads_table
+
     @property
     def discriminant(self) -> int:
         return 1
@@ -795,6 +800,9 @@ class Comment(Item):
 
     def __str__(self) -> str:
         return f"{self._trivia.indent}{decode(self._trivia.comment)}"
+
+    def _getstate(self, protocol: int = 3) -> tuple[Trivia, bool]:
+        return self._trivia, self._leads_table
 
 
 class Integer(Item, _CustomInt):
