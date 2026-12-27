@@ -115,6 +115,15 @@ def item(value: ItemT, _parent: Item | None = ..., _sort_keys: bool = ...) -> It
 def item(value: object, _parent: Item | None = ..., _sort_keys: bool = ...) -> Item: ...
 
 
+def _opens_container_section(container: Container, key: Key, value: Item) -> bool:
+    """Whether rendering *value* under *key* opens a ``[table]`` or ``[[aot]]`` header."""
+    if isinstance(value, AoT):
+        return True
+    if isinstance(value, Table):
+        return not key.is_dotted() or container._renders_table_header(value)
+    return False
+
+
 def _sort_container_body(container: Container, inline: bool = False) -> None:
     """Reorder *container*'s entries by key, in place, and recurse.
 
@@ -153,10 +162,10 @@ def _sort_container_body(container: Container, inline: bool = False) -> None:
                 pending.append((key, value))
             else:
                 # Same order as the plain-dict branch of ``item``: a value that
-                # renders as its own table section sorts after the inline
-                # values, so a key never ends up under a preceding section
-                # header.
-                sort_key = (isinstance(value, dict), key.key)
+                # renders as its own table or array-of-tables section sorts after
+                # inline values, so a key never ends up under a preceding
+                # section header.
+                sort_key = (_opens_container_section(container, key, value), key.key)
                 groups.append((sort_key, [*pending, (key, value)]))
                 pending = []
 
