@@ -53,68 +53,6 @@ CUSTOM_ENCODERS: list[Encoder] = []
 AT = TypeVar("AT", bound="AbstractTable")
 
 
-@overload
-def item(value: bool, _parent: Item | None = ..., _sort_keys: bool = ...) -> Bool: ...  # type: ignore[overload-overlap]
-
-
-@overload
-def item(value: int, _parent: Item | None = ..., _sort_keys: bool = ...) -> Integer: ...
-
-
-@overload
-def item(value: float, _parent: Item | None = ..., _sort_keys: bool = ...) -> Float: ...
-
-
-@overload
-def item(value: str, _parent: Item | None = ..., _sort_keys: bool = ...) -> String: ...
-
-
-@overload
-def item(  # type: ignore[overload-overlap]
-    value: datetime, _parent: Item | None = ..., _sort_keys: bool = ...
-) -> DateTime: ...
-
-
-@overload
-def item(value: date, _parent: Item | None = ..., _sort_keys: bool = ...) -> Date: ...
-
-
-@overload
-def item(value: time, _parent: Item | None = ..., _sort_keys: bool = ...) -> Time: ...
-
-
-@overload
-def item(
-    value: Sequence[dict[str, Any]], _parent: Item | None = ..., _sort_keys: bool = ...
-) -> AoT: ...
-
-
-@overload
-def item(
-    value: Sequence[Any], _parent: Item | None = ..., _sort_keys: bool = ...
-) -> Array: ...
-
-
-@overload
-def item(
-    value: dict[str, Any], _parent: Array = ..., _sort_keys: bool = ...
-) -> InlineTable: ...
-
-
-@overload
-def item(
-    value: dict[str, Any], _parent: Item | None = ..., _sort_keys: bool = ...
-) -> Table: ...
-
-
-@overload
-def item(value: ItemT, _parent: Item | None = ..., _sort_keys: bool = ...) -> ItemT: ...
-
-
-@overload
-def item(value: object, _parent: Item | None = ..., _sort_keys: bool = ...) -> Item: ...
-
-
 def _sort_container_body(container: Container, inline: bool = False) -> None:
     """Reorder *container*'s entries by key, in place, and recurse.
 
@@ -217,6 +155,68 @@ def _sort_item_keys(value: Item) -> None:
         # table-like element are reordered.
         for element in value:
             _sort_item_keys(element)
+
+
+@overload
+def item(value: bool, _parent: Item | None = ..., _sort_keys: bool = ...) -> Bool: ...  # type: ignore[overload-overlap]
+
+
+@overload
+def item(value: int, _parent: Item | None = ..., _sort_keys: bool = ...) -> Integer: ...
+
+
+@overload
+def item(value: float, _parent: Item | None = ..., _sort_keys: bool = ...) -> Float: ...
+
+
+@overload
+def item(value: str, _parent: Item | None = ..., _sort_keys: bool = ...) -> String: ...
+
+
+@overload
+def item(  # type: ignore[overload-overlap]
+    value: datetime, _parent: Item | None = ..., _sort_keys: bool = ...
+) -> DateTime: ...
+
+
+@overload
+def item(value: date, _parent: Item | None = ..., _sort_keys: bool = ...) -> Date: ...
+
+
+@overload
+def item(value: time, _parent: Item | None = ..., _sort_keys: bool = ...) -> Time: ...
+
+
+@overload
+def item(
+    value: Sequence[dict[str, Any]], _parent: Item | None = ..., _sort_keys: bool = ...
+) -> AoT: ...
+
+
+@overload
+def item(
+    value: Sequence[Any], _parent: Item | None = ..., _sort_keys: bool = ...
+) -> Array: ...
+
+
+@overload
+def item(
+    value: dict[str, Any], _parent: Array = ..., _sort_keys: bool = ...
+) -> InlineTable: ...
+
+
+@overload
+def item(
+    value: dict[str, Any], _parent: Item | None = ..., _sort_keys: bool = ...
+) -> Table: ...
+
+
+@overload
+def item(value: ItemT, _parent: Item | None = ..., _sort_keys: bool = ...) -> ItemT: ...
+
+
+@overload
+def item(value: object, _parent: Item | None = ..., _sort_keys: bool = ...) -> Item: ...
 
 
 def item(value: Any, _parent: Item | None = None, _sort_keys: bool = False) -> Item:

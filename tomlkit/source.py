@@ -141,7 +141,7 @@ class Source(str):
             raise self.parse_error(exception) from None
         return False
 
-    def advance_while(self, charset: frozenset) -> bool:
+    def advance_while(self, charset: frozenset[str]) -> bool:
         """Advance while the current character is in ``charset``.
 
         Equivalent to ``while self.current in charset and self.inc(): pass`` but
@@ -163,7 +163,7 @@ class Source(str):
         self._current = self.EOF
         return False
 
-    def advance_until(self, stopset: frozenset) -> bool:
+    def advance_until(self, stopset: frozenset[str]) -> bool:
         """Advance while the current character is NOT in ``stopset``.
 
         The mirror of :meth:`advance_while`: equivalent to
