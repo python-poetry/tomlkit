@@ -185,17 +185,10 @@ def has_split_array_of_tables(source: str) -> bool:
     return False
 
 
-def hits_known_bug(source: str, plain: dict[str, Any], edit: Edit) -> bool:
-    action, path, key = edit
-    if action == "add table":
-        names = tuple(part for part in path if isinstance(part, str))
-        return names in dotted_key_tables(source)
-    if action == "delete" and isinstance(key, int) and len(path) > 1:
-        array: Any = plain
-        for part in path:
-            array = array[part]
-        return len(array) == 1 and isinstance(array[0], dict)
-    return False
+def hits_known_bug(source: str, edit: Edit) -> bool:
+    action, path, _ = edit
+    names = tuple(part for part in path if isinstance(part, str))
+    return action == "add table" and names in dotted_key_tables(source)
 
 
 @pytest.mark.parametrize("dotted_keys", [False, True])
@@ -215,7 +208,7 @@ def test_random_edits(dotted_keys: bool) -> None:
             document = check_parse(source)
             for _ in range(3):
                 edit = random_edit(rng, plain)
-                if edit is None or hits_known_bug(source, plain, edit):
+                if edit is None or hits_known_bug(source, edit):
                     continue
                 edits.append(edit)
                 checked += 1
@@ -240,10 +233,6 @@ KNOWN_BUGS: dict[str, tuple[str, Edit | None]] = {
     "table added under a dotted key takes over the next key (#556)": (
         "a.b = 1\nc = 2\n[d]\n",
         ("add table", ("a",), "new"),
-    ),
-    "emptied nested array of tables before its parent table (#690)": (
-        "[[a.b]]\n[a]\n",
-        ("delete", ("a", "b"), 0),
     ),
     "deleting a table also drops the header of its parent": (
         "[a.c.d]\n[a]\n[a.c]\n",
