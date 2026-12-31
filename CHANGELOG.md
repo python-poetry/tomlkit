@@ -5,6 +5,7 @@
 ### Changed
 
 - Speed up parsing of comments: the comment text is scanned in one pass up to the line break or the first invalid control character, instead of one character at a time. ([#723](https://github.com/python-poetry/tomlkit/pull/723))
+- Speed up parsing of dotted keys inside a table: the parts of a shared prefix such as `a.x = 1` and `a.y = 2` below `[t]` are added to the existing proxy instead of rebuilding it for every key, which was quadratic. ([#766](https://github.com/python-poetry/tomlkit/issues/766))
 
 ### Fixed
 

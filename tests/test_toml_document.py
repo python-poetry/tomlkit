@@ -16,6 +16,7 @@ from tomlkit import parse
 from tomlkit import ws
 from tomlkit._utils import _utc
 from tomlkit.api import document
+from tomlkit.container import OutOfOrderTableProxy
 from tomlkit.exceptions import NonExistentKey
 from tomlkit.exceptions import ParseError
 from tomlkit.exceptions import TOMLKitError
@@ -2098,3 +2099,50 @@ def test_emptied_aot_before_out_of_order_super_table_round_trips(
 
     out = doc.as_string()
     assert parse(out).unwrap() == doc.unwrap()
+
+
+@pytest.mark.parametrize("header", ["[t]", "[[t]]"])
+@pytest.mark.parametrize("prefix", ["a", "a.b"])
+def test_parsing_dotted_keys_in_table_does_not_rebuild_proxies(
+    monkeypatch: pytest.MonkeyPatch, header: str, prefix: str
+) -> None:
+    built = 0
+    original = OutOfOrderTableProxy.__init__
+
+    def counting_init(self: OutOfOrderTableProxy, *args: Any) -> None:
+        nonlocal built
+        built += 1
+        original(self, *args)
+
+    monkeypatch.setattr(OutOfOrderTableProxy, "__init__", counting_init)
+    n = 50
+    content = f"{header}\n" + "".join(f"{prefix}.k{i} = {i}\n" for i in range(n))
+
+    doc = parse(content)
+
+    assert built < 10
+    assert doc.as_string() == content
+    table = doc.unwrap()["t"]
+    if header == "[[t]]":
+        table = table[0]
+    for part in prefix.split("."):
+        table = table[part]
+    assert table == {f"k{i}": i for i in range(n)}
+
+
+@pytest.mark.parametrize(
+    "duplicate",
+    ["a.x = 4", "a.b.y = 4", "a.b = 4", "a.x.z = 4"],
+)
+def test_duplicate_dotted_key_in_table_after_several_parts(duplicate: str) -> None:
+    with pytest.raises(ParseError):
+        parse(f"[t]\na.x = 1\na.b.y = 2\na.b.z = 3\n{duplicate}\n")
+
+
+def test_edit_dotted_keys_in_table_with_several_parts() -> None:
+    doc = parse("[t]\na.x = 1\na.b.y = 2\na.b.z = 3\n\n[t.a.c]\nd = 4\n")
+
+    doc["t"]["a"]["b"]["y"] = 5
+    del doc["t"]["a"]["x"]
+
+    assert doc.as_string() == "[t]\na.b.y = 5\na.b.z = 3\n\n[t.a.c]\nd = 4\n"
