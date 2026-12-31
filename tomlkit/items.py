@@ -2197,6 +2197,8 @@ class Table(AbstractTable):
 
         if isinstance(key, Key):
             key = next(iter(key)).key
+            if self._value._extend_proxy(key, dict.get(self, key)):
+                return self
             _item = self._value[key]
 
         if key is not None:

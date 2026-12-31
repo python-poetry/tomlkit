@@ -711,6 +711,19 @@ class Container(_CustomDict):  # type: ignore[type-arg]
 
         return self._body[idx][1]
 
+    def _extend_proxy(self, key: str, proxy: object) -> bool:
+        """
+        Add newly parsed parts of an out-of-order table to its existing proxy.
+
+        Dotted keys such as ``a.x = 1`` and ``a.y = 2`` are separate parts of
+        ``a``. Rebuilding the proxy for each of them would be quadratic.
+        Returns ``False`` if the proxy has to be built with :meth:`item`.
+        """
+        if not self._parsed or not isinstance(proxy, OutOfOrderTableProxy):
+            return False
+        idx = self._map.get(key)  # type: ignore[call-overload]
+        return isinstance(idx, tuple) and proxy._extend(idx)
+
     def last_item(self) -> Item | None:
         """Get the last item."""
         if self._body:
@@ -1234,7 +1247,13 @@ class OutOfOrderTableProxy(_CustomDict):  # type: ignore[type-arg]
         # then sit both in that proxy's merged container and in the parent's
         # real tables, so removing one must update both.
         self._parent: OutOfOrderTableProxy | None = None
+        self._indices: tuple[int, ...] = ()
 
+        self._add_parts(indices)
+        self._internal_container._validate_out_of_order_table()
+
+    def _add_parts(self, indices: tuple[int, ...]) -> None:
+        """Merge the tables at the given indices of the parent container"""
         for i in indices:
             _, _item = self._container._body[i]
 
@@ -1253,7 +1272,28 @@ class OutOfOrderTableProxy(_CustomDict):  # type: ignore[type-arg]
                     if k is not None:
                         dict.__setitem__(self, k.key, v)
 
-        self._internal_container._validate_out_of_order_table()
+        self._indices += indices
+
+    def _extend(self, indices: tuple[int, ...]) -> bool:
+        """
+        Add the parts that were appended since this proxy was built.
+
+        ``indices`` are all current parts. Returns ``False`` if they are not the
+        known parts plus new ones; the proxy must then be rebuilt.
+        """
+        known = len(self._indices)
+        if len(indices) <= known or indices[:known] != self._indices:
+            return False
+
+        new = indices[known:]
+        self._add_parts(new)
+        for i in new:
+            _, part = self._container._body[i]
+            if isinstance(part, Table):
+                # The other keys did not change, so they are still valid.
+                for k in part.value._map:
+                    self._internal_container._validate_out_of_order_table(k)
+        return True
 
     def _merge_aot_fragment(self, key: Key | None, item: Item) -> AoT | None:
         """
