@@ -641,6 +641,13 @@ x = [
             "a = [1 # one\n, # separator\n# end\n]\n",
             "a = [1 # one\n, # separator\n# end\n2\n]\n",
         ),
+        ("a = [1 # one\n,\n]\n", "a = [1 # one\n,\n2\n]\n"),
+        ("a = [1\n# one\n,\n]\n", "a = [1\n# one\n,\n2\n]\n"),
+        ("a = [1 # one\n,# two\n]\n", "a = [1 # one\n,# two\n2\n]\n"),
+        (
+            "a = [\n    1 # one\n    ,\n]\n",
+            "a = [\n    1 # one\n    ,\n    2\n]\n",
+        ),
     ],
 )
 def test_append_after_standalone_array_comment(content: str, expected: str) -> None:
@@ -650,6 +657,15 @@ def test_append_after_standalone_array_comment(content: str, expected: str) -> N
     rendered = api.dumps(doc)
     assert rendered == expected
     assert parse(rendered)["a"] == [1, 2]
+
+
+def test_append_after_leading_and_trailing_comma() -> None:
+    doc = parse("a = [1 # one\n,2,]\n")
+    doc["a"].append(3)
+
+    rendered = api.dumps(doc)
+    assert rendered == "a = [1 # one\n,2,\n3]\n"
+    assert parse(rendered)["a"] == [1, 2, 3]
 
 
 def test_insert_after_separator_on_its_own_line() -> None:

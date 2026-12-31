@@ -1861,6 +1861,18 @@ class Array(Item, _CustomList):  # type: ignore[type-arg]
             if indent is None:
                 indent = last_item.indent
                 if (
+                    indent is not None
+                    and "," in indent.s
+                    and (
+                        last_item.comma is not None
+                        or last_item.value is None
+                        or isinstance(last_item.value, Null)
+                    )
+                ):
+                    # The separator for the new item is already written, so
+                    # copy the whitespace alone.
+                    indent = Whitespace(indent.s.replace(",", ""))
+                if (
                     last_item.comment is not None
                     and not isinstance(it, Whitespace)
                     and (indent is None or "\n" not in indent.s)
