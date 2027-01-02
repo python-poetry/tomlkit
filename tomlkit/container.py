@@ -513,14 +513,7 @@ class Container(_CustomDict):  # type: ignore[type-arg]
             else:
                 previous_item = self._body[-1][1]
                 if isinstance(previous_item, Table) and previous_item.is_super_table():
-                    previous_child = previous_item.value._previous_item()
-                    # `a.b.c = 1` nests one super table per dotted part, so go
-                    # down to the item that ends the line.
-                    while (
-                        isinstance(previous_child, Table)
-                        and previous_child.is_super_table()
-                    ):
-                        previous_child = previous_child.value._previous_item()
+                    previous_child = _last_line_item(previous_item)
                     if (
                         previous_child is not None
                         and not isinstance(previous_child, Whitespace)
@@ -653,9 +646,10 @@ class Container(_CustomDict):  # type: ignore[type-arg]
         item = _item(item)
 
         if idx > 0:
-            previous_item = self._body[idx - 1][1]
+            previous_item = _last_line_item(self._body[idx - 1][1])
             if not (
-                isinstance(previous_item, Whitespace)
+                previous_item is None
+                or isinstance(previous_item, Whitespace)
                 or ends_with_whitespace(previous_item)
                 or isinstance(item, (AoT, Table))
                 or "\n" in previous_item.trivia.trail
@@ -1420,6 +1414,17 @@ class OutOfOrderTableProxy(_CustomDict):  # type: ignore[type-arg]
         if key not in self:
             self[key] = default
         return self[key]
+
+
+def _last_line_item(item: Item) -> Item | None:
+    """Return the item that ends the last line of ``item``.
+
+    `a.b.c = 1` nests one super table per dotted part, so go down to the value.
+    """
+    last: Item | None = item
+    while isinstance(last, Table) and last.is_super_table():
+        last = last.value._previous_item()
+    return last
 
 
 def ends_with_whitespace(it: Any) -> bool:
