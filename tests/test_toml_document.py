@@ -1895,6 +1895,29 @@ def test_add_key_after_nested_dotted_key_without_ending_newline(
     assert parse(doc.as_string()) == doc
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("a.b = 1", "a.b = 1\nz = 2\n"),
+        ("a.b = 1  # note", "a.b = 1  # note\nz = 2\n"),
+        ("a.b.c = {}", "a.b.c = {}\nz = 2\n"),
+        ("a.b = 1\n", "a.b = 1\nz = 2\n"),
+    ],
+)
+@pytest.mark.parametrize("header", ["", "[x]\n"])
+@pytest.mark.parametrize("new", [{"k": 3}, [{"k": 3}]])
+def test_add_key_between_dotted_key_without_ending_newline_and_new_table(
+    header: str, new: Any, content: str, expected: str
+) -> None:
+    doc = parse(header + content)
+    table = doc["x"] if header else doc
+    table["new"] = new
+    table["z"] = 2
+
+    assert doc.as_string().startswith(header + expected)
+    assert parse(doc.as_string()).unwrap() == doc.unwrap()
+
+
 def test_appending_to_super_table() -> None:
     content = """\
 [a.b]
